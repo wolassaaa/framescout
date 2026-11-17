@@ -39,8 +39,54 @@ export const t = {
     zoom: "放大",
     info: "信息",
     back: "返回",
-    help: "快捷键"
+    help: "快捷键",
+    keep: "保留",
+    reject: "淘汰",
+    unflag: "取消",
+    stars: "星级",
+    colors: "色标",
+    compare: "比较",
+    stack: "叠放连拍",
+    undo: "撤销"
   },
+  marks: {
+    kept: "保留",
+    rejected: "淘汰",
+    colors: { red: "红", yellow: "黄", green: "绿", blue: "蓝", purple: "紫" } as Record<string, string>
+  },
+  filters: {
+    all: "全部",
+    unflagged: "未标",
+    kept: "保留",
+    rejected: "淘汰",
+    stars: "星级不低于",
+    color: "色标",
+    anyCamera: "所有相机",
+    anyLens: "所有镜头",
+    shutter: { all: "所有快门", fast: "高速 ≤1/1000", mid: "1/1000–1/250", slow: "慢门 >1/250（追焦）" },
+    iso: { all: "所有 ISO", low: "ISO ≤400", mid: "ISO 400–1600", high: "ISO >1600" },
+    stack: "叠放连拍",
+    autoAdvance: "标记后下一张",
+    reset: "清除筛选",
+    showing: (shown: number, total: number) => `${shown.toLocaleString()} / ${total.toLocaleString()}`,
+    nothingTitle: "没有符合筛选的照片",
+    nothingBody: "换个条件，或清除筛选。"
+  },
+  selection: (count: number) => `已选 ${count.toLocaleString()} 张`,
+  clearSelection: "取消选择",
+  undone: (count: number) => `已撤销 ${count.toLocaleString()} 张的标记`,
+  redone: (count: number) => `已重做 ${count.toLocaleString()} 张的标记`,
+  nothingToUndo: "没有可撤销的操作",
+  nothingToRedo: "没有可重做的操作",
+  marked: (count: number, what: string) => `${count.toLocaleString()} 张：${what}`,
+  compare: {
+    title: "比较",
+    needMore: "这张不在连拍里。先用 Ctrl/Shift 点选 2 张以上再比较。",
+    position: (index: number, total: number) => `${index} / ${total}`,
+    burst: (size: number) => `连拍 ${size} 张`,
+    selected: (size: number) => `选中 ${size} 张`
+  },
+  stackOf: (count: number) => `${count} 张连拍`,
   error: "出错了",
   dismiss: "关闭"
 };

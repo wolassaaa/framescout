@@ -1,6 +1,7 @@
 //! The photo library: one SQLite file plus a cache of derived images, both in
 //! the app's data directory. Nothing is ever written next to the photos.
 
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -9,13 +10,15 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::{anyhow, Context, Result};
 use rayon::prelude::*;
 use rusqlite::{params, Connection, OptionalExtension};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
+use crate::bursts::assign_bursts;
 use crate::derive::{self, DerivedKind};
 use crate::meta::{read_meta, PhotoMeta};
 use crate::scan::scan_folder;
 
-const MIGRATIONS: &[&str] = &[r#"
+const MIGRATIONS: &[&str] = &[
+    r#"
 CREATE TABLE shoots (
     id            TEXT PRIMARY KEY,
     root          TEXT NOT NULL UNIQUE,
@@ -43,7 +46,32 @@ CREATE TABLE photos (
     orientation   INTEGER NOT NULL DEFAULT 1
 );
 CREATE INDEX photos_by_shoot ON photos(shoot_id, captured_at, jpeg_path);
-"#];
+"#,
+    // Culling decisions. They live with the photo id (its path), so they
+    // survive re-import and restarts.
+    r#"
+ALTER TABLE photos ADD COLUMN flag INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE photos ADD COLUMN rating INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE photos ADD COLUMN color TEXT;
+ALTER TABLE photos ADD COLUMN marked_at INTEGER;
+"#,
+];
+
+/// Colour labels, matching Lightroom's names so they can be written to XMP.
+pub const COLORS: &[&str] = &["red", "yellow", "green", "blue", "purple"];
+
+/// The complete set of decisions for one photo. Updates are absolute, so the
+/// interface can undo by sending the previous values back.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MarkUpdate {
+    pub photo_id: String,
+    /// -1 rejected, 0 unflagged, 1 kept.
+    pub flag: i8,
+    /// 0–5 stars.
+    pub rating: u8,
+    pub color: Option<String>,
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -73,6 +101,12 @@ pub struct Photo {
     pub thumb_path: String,
     pub preview_path: String,
     pub thumb_ready: bool,
+    pub flag: i8,
+    pub rating: u8,
+    pub color: Option<String>,
+    /// Burst group index within the shoot, in capture order.
+    pub burst: u32,
+    pub burst_size: u32,
     #[serde(flatten)]
     pub meta: PhotoMeta,
 }
@@ -137,14 +171,34 @@ impl Library {
              ON CONFLICT(id) DO UPDATE SET imported_at = excluded.imported_at, raw_only = excluded.raw_only",
             params![shoot_id, root_text, name, unix_now(), scan.raw_only.len() as i64],
         )?;
-        // Photos removed from the folder since the last import drop out.
-        tx.execute("DELETE FROM photos WHERE shoot_id = ?1", params![shoot_id])?;
         {
+            // Photos removed from the folder since the last import drop out;
+            // everything else keeps its decisions.
+            let present: HashSet<&str> = records.iter().map(|record| record.0.as_str()).collect();
+            let existing: Vec<String> = tx
+                .prepare("SELECT id FROM photos WHERE shoot_id = ?1")?
+                .query_map(params![shoot_id], |row| row.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            let mut delete = tx.prepare("DELETE FROM photos WHERE id = ?1")?;
+            for id in existing.iter().filter(|id| !present.contains(id.as_str())) {
+                delete.execute(params![id])?;
+            }
+        }
+        {
+            // File facts are refreshed; flag, rating and colour are left alone.
             let mut insert = tx.prepare(
                 "INSERT INTO photos (id, shoot_id, jpeg_path, raw_path, file_size, modified_at, derive_key,
                     captured_at, camera, lens, focal_length, exposure_time, aperture, iso, width, height, orientation)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
-                 ON CONFLICT(id) DO NOTHING",
+                 ON CONFLICT(id) DO UPDATE SET
+                    shoot_id = excluded.shoot_id, jpeg_path = excluded.jpeg_path,
+                    raw_path = excluded.raw_path, file_size = excluded.file_size,
+                    modified_at = excluded.modified_at, derive_key = excluded.derive_key,
+                    captured_at = excluded.captured_at, camera = excluded.camera,
+                    lens = excluded.lens, focal_length = excluded.focal_length,
+                    exposure_time = excluded.exposure_time, aperture = excluded.aperture,
+                    iso = excluded.iso, width = excluded.width, height = excluded.height,
+                    orientation = excluded.orientation",
             )?;
             for (id, photo, size, modified, meta) in &records {
                 let derive_key = hash_hex(&format!("{id}:{size}:{modified}"));
@@ -229,7 +283,8 @@ impl Library {
         let db = self.db();
         let mut statement = db.prepare(
             "SELECT id, shoot_id, jpeg_path, raw_path, file_size, derive_key, captured_at, camera, lens,
-                    focal_length, exposure_time, aperture, iso, width, height, orientation
+                    focal_length, exposure_time, aperture, iso, width, height, orientation,
+                    flag, rating, color
              FROM photos WHERE shoot_id = ?1
              ORDER BY captured_at IS NULL, captured_at, jpeg_path",
         )?;
@@ -250,6 +305,11 @@ impl Library {
                     thumb_path: String::new(),
                     preview_path: String::new(),
                     thumb_ready: false,
+                    flag: row.get(16)?,
+                    rating: row.get(17)?,
+                    color: row.get(18)?,
+                    burst: 0,
+                    burst_size: 1,
                     meta: PhotoMeta {
                         captured_at: row.get(6)?,
                         camera: row.get(7)?,
@@ -278,7 +338,47 @@ impl Library {
                 .into_owned();
             photos.push(photo);
         }
+        assign_bursts(&mut photos);
         Ok(photos)
+    }
+
+    /// Stores decisions for several photos in one transaction: all or none.
+    pub fn apply_marks(&self, updates: &[MarkUpdate]) -> Result<()> {
+        for update in updates {
+            if !(-1..=1).contains(&update.flag) {
+                return Err(anyhow!("invalid flag {}", update.flag));
+            }
+            if update.rating > 5 {
+                return Err(anyhow!("invalid rating {}", update.rating));
+            }
+            if let Some(color) = &update.color {
+                if !COLORS.contains(&color.as_str()) {
+                    return Err(anyhow!("invalid colour {color}"));
+                }
+            }
+        }
+        let now = unix_now();
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        {
+            let mut statement = tx.prepare(
+                "UPDATE photos SET flag = ?2, rating = ?3, color = ?4, marked_at = ?5 WHERE id = ?1",
+            )?;
+            for update in updates {
+                let changed = statement.execute(params![
+                    update.photo_id,
+                    update.flag,
+                    update.rating,
+                    update.color,
+                    now
+                ])?;
+                if changed == 0 {
+                    return Err(anyhow!("unknown photo {}", update.photo_id));
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     fn derived_path(&self, derive_key: &str, kind: DerivedKind) -> PathBuf {
@@ -502,5 +602,78 @@ mod tests {
         let shoot = library.import_folder(photos_dir.path()).unwrap();
         assert_eq!(shoot.photo_count, 2);
         assert_eq!(library.shoots().unwrap().len(), 1);
+    }
+
+    fn mark(photo_id: &str, flag: i8, rating: u8, color: Option<&str>) -> MarkUpdate {
+        MarkUpdate {
+            photo_id: photo_id.to_string(),
+            flag,
+            rating,
+            color: color.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn marks_survive_reimport_and_reopen() {
+        let photos_dir = tempfile::tempdir().unwrap();
+        let data_dir = tempfile::tempdir().unwrap();
+        jpeg(&photos_dir.path().join("a.jpg"));
+        jpeg(&photos_dir.path().join("b.jpg"));
+        jpeg(&photos_dir.path().join("c.jpg"));
+        let shoot_id = {
+            let library = Library::open(data_dir.path()).unwrap();
+            let shoot = library.import_folder(photos_dir.path()).unwrap();
+            let photos = library.photos(&shoot.id).unwrap();
+            library
+                .apply_marks(&[
+                    mark(&photos[0].id, 1, 4, Some("red")),
+                    mark(&photos[1].id, -1, 0, None),
+                    mark(&photos[2].id, 1, 0, None),
+                ])
+                .unwrap();
+            shoot.id
+        };
+        fs::remove_file(photos_dir.path().join("c.jpg")).unwrap();
+        let library = Library::open(data_dir.path()).unwrap();
+        library.import_folder(photos_dir.path()).unwrap();
+        let photos = library.photos(&shoot_id).unwrap();
+        let marks: Vec<(&str, i8, u8, Option<&str>)> = photos
+            .iter()
+            .map(|photo| {
+                (
+                    photo.file_name.as_str(),
+                    photo.flag,
+                    photo.rating,
+                    photo.color.as_deref(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            marks,
+            vec![("a.jpg", 1, 4, Some("red")), ("b.jpg", -1, 0, None)]
+        );
+    }
+
+    #[test]
+    fn invalid_marks_change_nothing() {
+        let photos_dir = tempfile::tempdir().unwrap();
+        let data_dir = tempfile::tempdir().unwrap();
+        jpeg(&photos_dir.path().join("a.jpg"));
+        let library = Library::open(data_dir.path()).unwrap();
+        let shoot = library.import_folder(photos_dir.path()).unwrap();
+        let id = library.photos(&shoot.id).unwrap()[0].id.clone();
+        for bad in [
+            vec![mark(&id, 2, 0, None)],
+            vec![mark(&id, 0, 6, None)],
+            vec![mark(&id, 0, 0, Some("orange"))],
+            vec![mark(&id, 1, 5, None), mark("missing", 1, 0, None)],
+        ] {
+            assert!(library.apply_marks(&bad).is_err());
+        }
+        let photo = &library.photos(&shoot.id).unwrap()[0];
+        assert_eq!(
+            (photo.flag, photo.rating, photo.color.clone()),
+            (0, 0, None)
+        );
     }
 }

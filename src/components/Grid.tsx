@@ -1,14 +1,23 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { fileUrl, type Photo } from "../api";
+import { fileUrl } from "../api";
 import { formatClock, frameNumber, rawExtension } from "../lib/format";
+import type { VisibleItem } from "../lib/filters";
 import { gridLayout, type GridShape } from "../lib/navigation";
+import { t } from "../strings";
+import { ColorDot, markClasses, Stars, Strike, Tick } from "./MarkGlyphs";
+
+export interface PointerIntent {
+  range: boolean;
+  toggle: boolean;
+}
 
 interface GridProps {
-  photos: Photo[];
+  items: VisibleItem[];
   cursor: number;
+  selection: Set<string>;
   cellSize: number;
   isReady: (photoId: string) => boolean;
-  onSelect: (index: number) => void;
+  onSelect: (index: number, intent: PointerIntent) => void;
   onOpen: (index: number) => void;
   onLayout: (columns: number, pageRows: number) => void;
 }
@@ -16,7 +25,7 @@ interface GridProps {
 const PADDING = 28;
 
 /** A contact sheet: 3:2 frames with an edge-print caption under each one. */
-export function Grid({ photos, cursor, cellSize, isReady, onSelect, onOpen, onLayout }: GridProps) {
+export function Grid({ items, cursor, selection, cellSize, isReady, onSelect, onOpen, onLayout }: GridProps) {
   const scroller = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState({ width: 0, height: 0 });
   const [scrollTop, setScrollTop] = useState(0);
@@ -32,7 +41,7 @@ export function Grid({ photos, cursor, cellSize, isReady, onSelect, onOpen, onLa
     return () => observer.disconnect();
   }, []);
 
-  const layout = gridLayout(size.width, size.height, Math.max(0, scrollTop - PADDING), photos.length, shape);
+  const layout = gridLayout(size.width, size.height, Math.max(0, scrollTop - PADDING), items.length, shape);
 
   useEffect(() => {
     onLayout(layout.columns, Math.max(1, Math.floor(size.height / layout.rowPitch)));
@@ -53,18 +62,31 @@ export function Grid({ photos, cursor, cellSize, isReady, onSelect, onOpen, onLa
   for (let row = layout.firstRow; row <= layout.lastRow; row += 1) {
     for (let column = 0; column < layout.columns; column += 1) {
       const index = row * layout.columns + column;
-      const photo = photos[index];
-      if (!photo) break;
+      const item = items[index];
+      if (!item) break;
+      const { photo } = item;
       const raw = rawExtension(photo.rawPath);
+      const classes = [
+        "frame",
+        index === cursor && "is-cursor",
+        selection.has(photo.id) && "is-selected",
+        item.stack > 1 && "is-stack",
+        markClasses(photo)
+      ]
+        .filter(Boolean)
+        .join(" ");
       cells.push(
         <figure
           key={photo.id}
-          className={index === cursor ? "frame is-cursor" : "frame"}
+          className={classes}
           style={{
             width: layout.cell,
             transform: `translate(${column * (layout.cell + shape.gap)}px, ${row * layout.rowPitch}px)`
           }}
-          onMouseDown={() => onSelect(index)}
+          onMouseDown={(event) => {
+            if (event.button !== 0) return;
+            onSelect(index, { range: event.shiftKey, toggle: event.ctrlKey || event.metaKey });
+          }}
           onDoubleClick={() => onOpen(index)}
         >
           <div className="frame-image" style={{ height: layout.imageHeight }}>
@@ -79,10 +101,19 @@ export function Grid({ photos, cursor, cellSize, isReady, onSelect, onOpen, onLa
             ) : (
               <span className="frame-pending" />
             )}
+            {photo.flag === -1 && <Strike />}
+            {photo.flag === 1 && <Tick />}
+            {item.stack > 1 && (
+              <span className="stack-count mono" title={t.stackOf(item.stack)}>
+                {item.stack}
+              </span>
+            )}
           </div>
           <figcaption className="edge-print">
-            <span className="edge-number">{frameNumber(index)}</span>
+            <ColorDot color={photo.color} />
+            <span className="edge-number">{frameNumber(item.frame)}</span>
             <span className="edge-time">{formatClock(photo.capturedAt) ?? photo.fileName}</span>
+            <Stars rating={photo.rating} />
             {raw && <span className="edge-raw">{raw}</span>}
           </figcaption>
         </figure>

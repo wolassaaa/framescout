@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use framescout_core::{DerivedKind, Library, Photo, Shoot};
+use framescout_core::{DerivedKind, Library, MarkUpdate, Photo, Shoot};
 use rayon::prelude::*;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -93,6 +93,12 @@ async fn ensure_preview(state: State<'_, AppState>, photo_id: String) -> Command
     .map_err(|error| error.to_string())?
     .map(|path| path.to_string_lossy().into_owned())
     .map_err(to_message)
+}
+
+/// Stores keep/reject, stars and colour for a batch of photos at once.
+#[tauri::command]
+fn apply_marks(state: State<'_, AppState>, updates: Vec<MarkUpdate>) -> CommandResult<()> {
+    state.library.apply_marks(&updates).map_err(to_message)
 }
 
 fn open(app: &AppHandle, state: &State<'_, AppState>, shoot: Shoot) -> CommandResult<OpenedShoot> {
@@ -184,7 +190,8 @@ pub fn run() {
             list_shoots,
             import_folder,
             open_shoot,
-            ensure_preview
+            ensure_preview,
+            apply_marks
         ])
         .run(tauri::generate_context!())
         .expect("error while running FrameScout");

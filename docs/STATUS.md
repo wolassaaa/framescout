@@ -37,3 +37,32 @@ Replaced the generic three-column layout (and anything resembling v1's "Midnight
 - Warm carbon chrome with grain only outside the photos; Fraunces, Hanken Grotesk and Martian Mono bundled locally (no network fonts).
 
 For interface work without the desktop shell, `export_demo` builds a sample from real folders into the git-ignored `.demo/`, which only the Vite dev server serves (`npm run dev`). Checked in the browser at 1440×900 and the pane's own size on 480 sampled R5 frames. Checks: 13 Rust tests, 7 Vitest tests, clippy, rustfmt, production build (no demo files in `dist`).
+
+## Step 2 — culling: marks, undo, filters, bursts, compare (2026-11-17)
+
+Delivered:
+
+- Keep / reject / unflag (`P` / `X` / `U`), stars (`1`–`5`, `0` clears) and colour labels (`6`–`9` red, yellow, green, blue; same key again removes). Marks apply to the multi-selection when there is one (Ctrl/Shift-click, `Ctrl+A`), otherwise to the current frame. After keep or reject the cursor moves on (toggle in the filter bar).
+- Undo and redo (`Ctrl+Z`, `Ctrl+Shift+Z` / `Ctrl+Y`), 300 steps; a batch undoes as one step. Marks show at once and are stored in the background; a failed store puts the old marks back.
+- Marks are stored in SQLite (migration 2) against the photo id. Re-import now updates file facts in place and drops only photos that left the folder, so decisions survive re-import and restarts.
+- Filter bar: all / unflagged / kept / rejected with counts, minimum stars, colour, camera, lens, shutter bucket (≤1/1000, 1/1000–1/250, >1/250 for panning), ISO bucket. The cursor stays on the same photo when filters change.
+- Bursts: consecutive frames from one camera less than 1 s apart form a burst, computed on load from capture time. `S` stacks each burst behind its best frame (kept, then highest rated, then first not rejected).
+- Compare (`C`): the current burst, or 2+ selected frames, four at a time in whichever layout makes them largest; arrows move the pencil, marks apply to the focused frame, `Enter` opens it in the loupe, `Esc` returns.
+- Contact-sheet marks: a grease-pencil stroke across rejects, a green tick on keeps, stars and colour in the edge print, a pile look for stacks.
+
+Acceptance:
+
+| Check | Result |
+| --- | --- |
+| 100 keyboard decisions then 10 undos (browser demo, 160 R5 frames) | 25 kept / 25 rejected → 23 / 23, exactly the last 10 decisions undone |
+| Same sequence as a Vitest test | passes |
+| Decisions survive restart | Rust test: marks survive reopen and re-import, removed files drop out; demo: survives reload |
+| Invalid marks (flag, stars, colour, unknown photo) | rejected as a whole batch, nothing written |
+
+On the sampled R5 folders, bursts come out as held-shutter runs (e.g. 15, 80 and 65 frames at 30 fps), split by pauses of several seconds.
+
+Checks: 17 Rust tests, 15 Vitest tests, clippy, rustfmt, production build.
+
+Not yet verified: the desktop window itself (the `apply_marks` command compiles and is covered through the core tests, but the agent did not drive the Tauri window).
+
+Next: step 3 — move rejects (JPEG + RAW + sidecar) to the Recycle Bin after confirmation, with undo; write XMP that merges with existing sidecars.

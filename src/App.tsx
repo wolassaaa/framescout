@@ -1,20 +1,64 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, fileUrl, inDemo, inDesktopApp, type CacheProgress, type OpenedShoot, type Shoot } from "./api";
-import { Grid } from "./components/Grid";
+import { api, fileUrl, inDemo, inDesktopApp, type CacheProgress, type OpenedShoot, type Photo, type Shoot } from "./api";
+import { Compare, compareWindow } from "./components/Compare";
+import { FilterBar } from "./components/FilterBar";
+import { Grid, type PointerIntent } from "./components/Grid";
 import { Inspector } from "./components/Inspector";
 import { Library } from "./components/Library";
 import { Loupe } from "./components/Loupe";
+import { defaultFilters, distinct, flagCounts, isFiltering, matches, visibleItems, type Filters } from "./lib/filters";
 import { formatSpan } from "./lib/format";
+import {
+  emptyHistory,
+  marksOf,
+  planChanges,
+  record,
+  redo,
+  undo,
+  withMarks,
+  type ColorLabel,
+  type MarkChange,
+  type MarkEdit,
+  type Marks
+} from "./lib/marks";
 import { moveCursor, type NavKey, type View } from "./lib/navigation";
 import { t } from "./strings";
 
 const NAV_KEYS = new Set<string>(["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"]);
 const PREFETCH_AHEAD = 3;
+const COLOR_KEYS: Record<string, ColorLabel> = { "6": "red", "7": "yellow", "8": "green", "9": "blue" };
+const NOTICE_MS = 1800;
+
+interface CompareState {
+  ids: string[];
+  focus: number;
+  label: string;
+  returnTo: View;
+}
+
+function describe(edit: MarkEdit): string {
+  switch (edit.kind) {
+    case "flag":
+      return edit.flag === 1 ? t.keys.keep : edit.flag === -1 ? t.keys.reject : t.keys.unflag;
+    case "rating":
+      return edit.rating ? "★".repeat(edit.rating) : `0 ★`;
+    case "color":
+      return t.marks.colors[edit.color];
+  }
+}
 
 export function App() {
   const [shoots, setShoots] = useState<Shoot[]>([]);
   const [current, setCurrent] = useState<OpenedShoot | null>(null);
-  const [cursor, setCursor] = useState(0);
+  const [cursorId, setCursorId] = useState<string | null>(null);
+  const [selection, setSelection] = useState<Set<string>>(new Set());
+  const [anchorId, setAnchorId] = useState<string | null>(null);
+  const [filters, setFilters] = useState<Filters>(defaultFilters);
+  const [autoAdvance, setAutoAdvance] = useState(true);
+  const [compare, setCompare] = useState<CompareState | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const history = useRef(emptyHistory());
+  const lastIndex = useRef(0);
   const [view, setView] = useState<View>("grid");
   const [zoomed, setZoomed] = useState(false);
   const [showInfo, setShowInfo] = useState(false);
@@ -33,8 +77,41 @@ export function App() {
     frame: null
   });
 
-  const photos = current?.photos ?? [];
-  const photo = photos[cursor];
+  const photos = useMemo(() => current?.photos ?? [], [current]);
+  const items = useMemo(() => visibleItems(photos, filters), [photos, filters]);
+  const counts = useMemo(() => flagCounts(photos), [photos]);
+  const cameras = useMemo(() => distinct(photos, "camera"), [photos]);
+  const lenses = useMemo(() => distinct(photos, "lens"), [photos]);
+  const photoById = useMemo(() => new Map(photos.map((item) => [item.id, item])), [photos]);
+  const frameById = useMemo(() => new Map(photos.map((item, index) => [item.id, index])), [photos]);
+
+  // The cursor follows a photo, not a position: filters and marks can move it.
+  const cursor = useMemo(() => {
+    if (!items.length) return 0;
+    const exact = cursorId ? items.findIndex((item) => item.photo.id === cursorId) : -1;
+    if (exact >= 0) return exact;
+    const target = cursorId ? photoById.get(cursorId) : undefined;
+    if (target && filters.stack) {
+      const cover = items.findIndex((item) => item.photo.burst === target.burst);
+      if (cover >= 0) return cover;
+    }
+    return Math.min(lastIndex.current, items.length - 1);
+  }, [items, cursorId, photoById, filters.stack]);
+  lastIndex.current = cursor;
+  const photo: Photo | undefined = compare ? photoById.get(compare.ids[compare.focus]) : items[cursor]?.photo;
+  const comparePhotos = useMemo(
+    () => (compare ? compare.ids.map((id) => photoById.get(id)).filter((item): item is Photo => Boolean(item)) : []),
+    [compare, photoById]
+  );
+
+  const setCursor = useCallback((index: number) => setCursorId(items[index]?.photo.id ?? null), [items]);
+
+  const flash = useCallback((message: string) => setNotice(message), []);
+  useEffect(() => {
+    if (!notice) return;
+    const timer = window.setTimeout(() => setNotice(null), NOTICE_MS);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
 
   const refreshShoots = useCallback(() => {
     api.listShoots().then(setShoots).catch((reason) => setError(String(reason)));
@@ -43,7 +120,13 @@ export function App() {
   const show = useCallback(
     (opened: OpenedShoot) => {
       setCurrent(opened);
-      setCursor(0);
+      setCursorId(opened.photos[0]?.id ?? null);
+      lastIndex.current = 0;
+      setSelection(new Set());
+      setAnchorId(null);
+      setFilters(defaultFilters);
+      setCompare(null);
+      history.current = emptyHistory();
       setView("grid");
       setZoomed(false);
       setProgress(null);
@@ -86,6 +169,7 @@ export function App() {
 
   const backToLibrary = useCallback(() => {
     setCurrent(null);
+    setCompare(null);
     setShowInfo(false);
     refreshShoots();
   }, [refreshShoots]);
@@ -135,21 +219,29 @@ export function App() {
     return () => subscriptions.forEach((subscription) => void subscription.then((unlisten) => unlisten()));
   }, [refreshShoots, importPath]);
 
-  // In the loupe, make sure the current preview exists and warm the next few.
+  // In the loupe and compare, make sure the shown previews exist and warm the next few.
+  const wanted = useMemo(() => {
+    if (compare) {
+      const { start, shown } = compareWindow(compare.focus, compare.ids.length);
+      return compare.ids.slice(start, start + shown + 2);
+    }
+    if (view !== "loupe" || !items.length) return [];
+    return [cursor, ...Array.from({ length: PREFETCH_AHEAD }, (_, step) => cursor + step + 1), cursor - 1]
+      .map((index) => items[index]?.photo.id)
+      .filter((id): id is string => Boolean(id));
+  }, [compare, view, items, cursor]);
+  const wantedKey = wanted.join("|");
+
   useEffect(() => {
-    if (view !== "loupe" || !photo) return;
     let cancelled = false;
-    const targets = [cursor, ...Array.from({ length: PREFETCH_AHEAD }, (_, step) => cursor + step + 1), cursor - 1]
-      .map((index) => photos[index])
-      .filter((item): item is NonNullable<typeof item> => Boolean(item));
-    targets.forEach((target, order) => {
-      if (previews.has(target.id)) return;
+    wanted.forEach((id, order) => {
+      if (previews.has(id)) return;
       api
-        .ensurePreview(target.id)
+        .ensurePreview(id)
         .then((path) => {
           if (cancelled) return;
           if (order > 0) new Image().src = fileUrl(path);
-          setPreviews((previous) => (previous.has(target.id) ? previous : new Map(previous).set(target.id, path)));
+          setPreviews((previous) => (previous.has(id) ? previous : new Map(previous).set(id, path)));
         })
         .catch((reason) => order === 0 && setError(String(reason)));
     });
@@ -157,36 +249,207 @@ export function App() {
       cancelled = true;
     };
     // `previews` is read, not watched: re-running on every cache event would refetch.
-  }, [view, cursor, photo?.id]);
+  }, [wantedKey]);
 
   const onLayout = useCallback((columns: number, pageRows: number) => {
     gridShape.current = { columns, pageRows };
   }, []);
 
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (event.target instanceof HTMLInputElement || event.ctrlKey || event.metaKey || event.altKey) return;
-      if (!current) {
-        if (event.key.toLowerCase() === "o") void chooseFolder();
+  // Marks change locally at once and are stored in the background; a failed
+  // store puts the old marks back.
+  const applyLocal = useCallback((marks: Map<string, Marks>) => {
+    setCurrent((previous) => (previous ? { ...previous, photos: withMarks(previous.photos, marks) } : previous));
+  }, []);
+
+  const store = useCallback(
+    (entries: Array<[string, Marks]>, rollback: Array<[string, Marks]>, onFail?: () => void) => {
+      applyLocal(new Map(entries));
+      api.applyMarks(entries.map(([photoId, marks]) => ({ photoId, ...marks }))).catch((reason) => {
+        applyLocal(new Map(rollback));
+        onFail?.();
+        setError(String(reason));
+      });
+    },
+    [applyLocal]
+  );
+
+  const commit = useCallback(
+    (changes: MarkChange[]) => {
+      if (!changes.length) return;
+      history.current = record(history.current, changes);
+      store(
+        changes.map((change) => [change.id, change.after]),
+        changes.map((change) => [change.id, change.before]),
+        () => {
+          history.current = { ...history.current, past: history.current.past.filter((entry) => entry !== changes) };
+        }
+      );
+    },
+    [store]
+  );
+
+  const step = useCallback(
+    (direction: "undo" | "redo") => {
+      const result = direction === "undo" ? undo(history.current) : redo(history.current);
+      if (!result) {
+        flash(direction === "undo" ? t.nothingToUndo : t.nothingToRedo);
         return;
       }
-      if (NAV_KEYS.has(event.key)) {
-        event.preventDefault();
-        const { columns, pageRows } = gridShape.current;
-        setCursor((value) => moveCursor(value, event.key as NavKey, photos.length, view, columns, pageRows));
+      const previous = history.current;
+      history.current = result.history;
+      const rollback = result.restore.flatMap(([id]): Array<[string, Marks]> => {
+        const item = photoById.get(id);
+        return item ? [[id, marksOf(item)]] : [];
+      });
+      store(result.restore, rollback, () => {
+        history.current = previous;
+      });
+      if (!compare && result.ids.length === 1) setCursorId(result.ids[0]);
+      flash(direction === "undo" ? t.undone(result.ids.length) : t.redone(result.ids.length));
+    },
+    [store, flash, photoById, compare]
+  );
+
+  const mark = useCallback(
+    (edit: MarkEdit) => {
+      let targets: Photo[];
+      if (compare) targets = photo ? [photo] : [];
+      else if (selection.size > 0) targets = photos.filter((item) => selection.has(item.id));
+      else targets = photo ? [photo] : [];
+      commit(planChanges(targets, edit));
+      if (targets.length > 1) flash(t.marked(targets.length, describe(edit)));
+      if (edit.kind !== "flag" || !autoAdvance || targets.length !== 1) return;
+      if (compare) {
+        setCompare((value) => value && { ...value, focus: Math.min(value.ids.length - 1, value.focus + 1) });
+      } else {
+        const next = items[cursor + 1];
+        if (next) setCursorId(next.photo.id);
+      }
+    },
+    [compare, photo, selection, photos, commit, flash, autoAdvance, items, cursor]
+  );
+
+  const select = useCallback(
+    (index: number, intent: PointerIntent) => {
+      const id = items[index]?.photo.id;
+      if (!id) return;
+      if (intent.range && anchorId) {
+        const from = items.findIndex((item) => item.photo.id === anchorId);
+        const [low, high] = from < 0 ? [index, index] : [Math.min(from, index), Math.max(from, index)];
+        const range = items.slice(low, high + 1).map((item) => item.photo.id);
+        setSelection((previous) => new Set(intent.toggle ? [...previous, ...range] : range));
+      } else if (intent.toggle) {
+        setSelection((previous) => {
+          const next = new Set(previous);
+          // Starting a multi-selection keeps the frame that had the cursor.
+          if (next.size === 0 && photo && photo.id !== id) next.add(photo.id);
+          if (next.has(id)) next.delete(id);
+          else next.add(id);
+          return next;
+        });
+        setAnchorId(id);
+      } else {
+        setSelection(new Set());
+        setAnchorId(id);
+      }
+      setCursorId(id);
+    },
+    [items, anchorId, photo]
+  );
+
+  const openCompare = useCallback(() => {
+    if (!photo) return;
+    let ids: string[];
+    let label: string;
+    if (selection.size >= 2) {
+      ids = photos.filter((item) => selection.has(item.id)).map((item) => item.id);
+      label = t.compare.selected(ids.length);
+    } else {
+      const unstacked = { ...filters, stack: false };
+      ids = photos.filter((item) => item.burst === photo.burst && matches(item, unstacked)).map((item) => item.id);
+      label = t.compare.burst(ids.length);
+    }
+    if (ids.length < 2) {
+      flash(t.compare.needMore);
+      return;
+    }
+    setCompare({ ids, focus: Math.max(0, ids.indexOf(photo.id)), label, returnTo: view });
+    setZoomed(false);
+  }, [photo, selection, photos, filters, flash, view]);
+
+  const closeCompare = useCallback(
+    (openLoupe = false) => {
+      if (!compare) return;
+      setCursorId(compare.ids[compare.focus]);
+      setView(openLoupe ? "loupe" : compare.returnTo);
+      setCompare(null);
+    },
+    [compare]
+  );
+
+  const onKey = (event: KeyboardEvent) => {
+    if (event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement || event.altKey) return;
+    if (!current) {
+      if (!event.ctrlKey && !event.metaKey && event.key.toLowerCase() === "o") void chooseFolder();
+      return;
+    }
+    const key = event.key.toLowerCase();
+    if (event.ctrlKey || event.metaKey) {
+      if (key === "z" && !event.shiftKey) step("undo");
+      else if ((key === "z" && event.shiftKey) || key === "y") step("redo");
+      else if (key === "a" && !compare) setSelection(new Set(items.map((item) => item.photo.id)));
+      else return;
+      event.preventDefault();
+      return;
+    }
+    if (NAV_KEYS.has(event.key)) {
+      event.preventDefault();
+      if (compare) {
+        const last = compare.ids.length - 1;
+        const delta: Record<string, number> = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1, PageUp: -4, PageDown: 4 };
+        setCompare((value) => {
+          if (!value) return value;
+          const focus = key === "home" ? 0 : key === "end" ? last : value.focus + (delta[event.key] ?? 0);
+          return { ...value, focus: Math.min(last, Math.max(0, focus)) };
+        });
         return;
       }
-      switch (event.key.toLowerCase()) {
+      const { columns, pageRows } = gridShape.current;
+      setCursor(moveCursor(cursor, event.key as NavKey, items.length, view, columns, pageRows));
+      return;
+    }
+    if (/^[0-5]$/.test(key)) mark({ kind: "rating", rating: Number(key) });
+    else if (COLOR_KEYS[key]) mark({ kind: "color", color: COLOR_KEYS[key] });
+    else
+      switch (key) {
+        case "p":
+          mark({ kind: "flag", flag: 1 });
+          break;
+        case "x":
+          mark({ kind: "flag", flag: -1 });
+          break;
+        case "u":
+          mark({ kind: "flag", flag: 0 });
+          break;
+        case "c":
+          if (compare) closeCompare();
+          else openCompare();
+          break;
+        case "s":
+          setFilters((value) => ({ ...value, stack: !value.stack }));
+          break;
         case "g":
+          setCompare(null);
           setView("grid");
           setZoomed(false);
           break;
         case "e":
         case "enter":
-          if (photos.length) setView("loupe");
+          if (compare) closeCompare(true);
+          else if (items.length) setView("loupe");
           break;
         case "z":
-          if (!photos.length) break;
+          if (!items.length || compare) break;
           if (view === "grid") {
             setView("loupe");
             setZoomed(true);
@@ -200,19 +463,26 @@ export function App() {
           setShowKeys((value) => !value);
           break;
         case "escape":
-          if (zoomed) setZoomed(false);
+          if (compare) closeCompare();
+          else if (zoomed) setZoomed(false);
           else if (view === "loupe") setView("grid");
+          else if (selection.size) setSelection(new Set());
           else if (showInfo) setShowInfo(false);
           else backToLibrary();
           break;
         default:
           return;
       }
-      event.preventDefault();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [current, photos.length, view, zoomed, showInfo, backToLibrary, chooseFolder]);
+    event.preventDefault();
+  };
+  // One listener that always calls the latest handler.
+  const keyHandler = useRef(onKey);
+  keyHandler.current = onKey;
+  useEffect(() => {
+    const listener = (event: KeyboardEvent) => keyHandler.current(event);
+    window.addEventListener("keydown", listener);
+    return () => window.removeEventListener("keydown", listener);
+  }, []);
 
   const isReady = useCallback((photoId: string) => readyThumbs.has(photoId), [readyThumbs]);
 
@@ -250,7 +520,7 @@ export function App() {
       {!current ? (
         <Library shoots={shoots} importing={importing} onImport={() => void chooseFolder()} onOpen={openShoot} />
       ) : (
-        <div className={`workspace view-${view}`}>
+        <div className={`workspace view-${compare ? "compare" : view}`}>
           <header className="topbar">
             <button className="back-link" onClick={backToLibrary}>
               <span aria-hidden>←</span> {t.library}
@@ -278,11 +548,29 @@ export function App() {
                 />
               )}
               <div className="switch" role="tablist">
-                <button role="tab" aria-selected={view === "grid"} onClick={() => setView("grid")}>
+                <button
+                  role="tab"
+                  aria-selected={!compare && view === "grid"}
+                  onClick={() => {
+                    setCompare(null);
+                    setView("grid");
+                  }}
+                >
                   {t.grid}
                 </button>
-                <button role="tab" aria-selected={view === "loupe"} onClick={() => photos.length && setView("loupe")}>
+                <button
+                  role="tab"
+                  aria-selected={!compare && view === "loupe"}
+                  onClick={() => {
+                    if (!items.length) return;
+                    setCompare(null);
+                    setView("loupe");
+                  }}
+                >
                   {t.loupe}
+                </button>
+                <button role="tab" aria-selected={Boolean(compare)} onClick={() => (compare ? closeCompare() : openCompare())}>
+                  {t.compare.title}
                 </button>
               </div>
             </div>
@@ -294,19 +582,55 @@ export function App() {
             )}
           </header>
 
+          <FilterBar
+            filters={filters}
+            counts={counts}
+            shown={items.length}
+            cameras={cameras}
+            lenses={lenses}
+            filtering={isFiltering(filters)}
+            selected={selection.size}
+            autoAdvance={autoAdvance}
+            onChange={setFilters}
+            onReset={() => setFilters((value) => ({ ...defaultFilters, stack: value.stack }))}
+            onAutoAdvance={setAutoAdvance}
+            onClearSelection={() => setSelection(new Set())}
+          />
+
           <main className="stage">
             {photos.length === 0 ? (
               <div className="library-empty">
                 <h1>{t.emptyShootTitle}</h1>
                 <p>{t.emptyShootBody}</p>
               </div>
+            ) : compare ? (
+              <Compare
+                photos={comparePhotos}
+                frames={frameById}
+                focus={compare.focus}
+                label={compare.label}
+                previews={previews}
+                isReady={isReady}
+                onFocus={(focus) => setCompare((value) => value && { ...value, focus })}
+                onOpen={(focus) => {
+                  setCursorId(compare.ids[focus]);
+                  setView("loupe");
+                  setCompare(null);
+                }}
+              />
+            ) : items.length === 0 ? (
+              <div className="library-empty">
+                <h1>{t.filters.nothingTitle}</h1>
+                <p>{t.filters.nothingBody}</p>
+              </div>
             ) : view === "grid" ? (
               <Grid
-                photos={photos}
+                items={items}
                 cursor={cursor}
+                selection={selection}
                 cellSize={cellSize}
                 isReady={isReady}
-                onSelect={setCursor}
+                onSelect={select}
                 onOpen={(index) => {
                   setCursor(index);
                   setView("loupe");
@@ -315,7 +639,8 @@ export function App() {
               />
             ) : (
               <Loupe
-                photos={photos}
+                items={items}
+                total={photos.length}
                 cursor={cursor}
                 previewPath={photo ? previews.get(photo.id) : undefined}
                 zoomed={zoomed}
@@ -325,10 +650,24 @@ export function App() {
               />
             )}
             {showInfo && <Inspector photo={photo} onClose={() => setShowInfo(false)} />}
+            {notice && (
+              <div className="notice" role="status" key={notice}>
+                {notice}
+              </div>
+            )}
           </main>
 
           {showKeys && (
             <footer className="keys">
+              <Key caps={["P"]} label={t.keys.keep} />
+              <Key caps={["X"]} label={t.keys.reject} />
+              <Key caps={["U"]} label={t.keys.unflag} />
+              <Key caps={["1–5"]} label={t.keys.stars} />
+              <Key caps={["6–9"]} label={t.keys.colors} />
+              <Key caps={["Ctrl", "Z"]} label={t.keys.undo} />
+              <Key caps={["C"]} label={t.keys.compare} />
+              <Key caps={["S"]} label={t.keys.stack} />
+              <span className="key-rule" aria-hidden />
               <Key caps={["←", "→"]} label={t.keys.browse} />
               <Key caps={["G"]} label={t.keys.grid} />
               <Key caps={["E"]} label={t.keys.loupe} />

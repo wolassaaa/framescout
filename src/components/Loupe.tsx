@@ -1,9 +1,13 @@
 import { useEffect, useRef } from "react";
-import { fileUrl, type Photo } from "../api";
+import { fileUrl } from "../api";
 import { formatAperture, formatClock, formatFocal, formatShutter, frameNumber, rawExtension } from "../lib/format";
+import type { VisibleItem } from "../lib/filters";
+import { t } from "../strings";
+import { markClasses, MarkSummary, Strike } from "./MarkGlyphs";
 
 interface LoupeProps {
-  photos: Photo[];
+  items: VisibleItem[];
+  total: number;
   cursor: number;
   previewPath: string | undefined;
   zoomed: boolean;
@@ -15,8 +19,8 @@ interface LoupeProps {
 const STRIP_RADIUS = 14;
 
 /** One frame, edge to edge, with viewfinder-style readouts over the corners. */
-export function Loupe({ photos, cursor, previewPath, zoomed, isReady, onSelect, onToggleZoom }: LoupeProps) {
-  const photo = photos[cursor];
+export function Loupe({ items, total, cursor, previewPath, zoomed, isReady, onSelect, onToggleZoom }: LoupeProps) {
+  const item = items[cursor];
   const stage = useRef<HTMLDivElement>(null);
   const strip = useRef<HTMLDivElement>(null);
 
@@ -31,10 +35,11 @@ export function Loupe({ photos, cursor, previewPath, zoomed, isReady, onSelect, 
     strip.current?.querySelector(".strip-frame.is-cursor")?.scrollIntoView({ block: "nearest", inline: "center" });
   }, [cursor]);
 
-  if (!photo) return null;
+  if (!item) return null;
+  const { photo } = item;
   const thumbUrl = isReady(photo.id) ? fileUrl(photo.thumbPath) : undefined;
   const start = Math.max(0, cursor - STRIP_RADIUS);
-  const end = Math.min(photos.length, cursor + STRIP_RADIUS + 1);
+  const end = Math.min(items.length, cursor + STRIP_RADIUS + 1);
   const exposure = [formatShutter(photo.exposureTime), formatAperture(photo.aperture), photo.iso ? `ISO ${photo.iso}` : null, formatFocal(photo.focalLength)]
     .filter(Boolean);
   const raw = rawExtension(photo.rawPath);
@@ -51,9 +56,15 @@ export function Loupe({ photos, cursor, previewPath, zoomed, isReady, onSelect, 
         {!zoomed && (
           <div className="viewfinder">
             <div className="vf-corner vf-top-left mono">
-              <span className="vf-frame">{frameNumber(cursor)}</span>
-              <span className="faint">/ {photos.length.toLocaleString()}</span>
+              <span className="vf-frame">{frameNumber(item.frame)}</span>
+              <span className="faint">/ {total.toLocaleString()}</span>
+              {item.stack > 1 && <span className="faint">{t.stackOf(item.stack)}</span>}
             </div>
+            {(photo.flag !== 0 || photo.rating > 0 || photo.color) && (
+              <div className={`vf-corner vf-top-right ${markClasses(photo)}`}>
+                <MarkSummary photo={photo} />
+              </div>
+            )}
             <div className="vf-corner vf-bottom-left mono">
               {exposure.map((value) => (
                 <span key={value}>{value}</span>
@@ -69,17 +80,19 @@ export function Loupe({ photos, cursor, previewPath, zoomed, isReady, onSelect, 
       </div>
 
       <div className="strip" ref={strip}>
-        {photos.slice(start, end).map((item, offset) => {
+        {items.slice(start, end).map((entry, offset) => {
           const index = start + offset;
+          const classes = ["strip-frame", index === cursor && "is-cursor", markClasses(entry.photo)].filter(Boolean).join(" ");
           return (
             <button
-              key={item.id}
-              className={index === cursor ? "strip-frame is-cursor" : "strip-frame"}
+              key={entry.photo.id}
+              className={classes}
               onClick={() => onSelect(index)}
-              title={item.fileName}
+              title={entry.photo.fileName}
               tabIndex={-1}
             >
-              {isReady(item.id) ? <img src={fileUrl(item.thumbPath)} alt="" draggable={false} /> : <span />}
+              {isReady(entry.photo.id) ? <img src={fileUrl(entry.photo.thumbPath)} alt="" draggable={false} /> : <span />}
+              {entry.photo.flag === -1 && <Strike />}
             </button>
           );
         })}
