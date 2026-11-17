@@ -1,31 +1,30 @@
 {
-  "name": "framescout-workspace",
-  "version": "0.1.0",
+  "name": "framescout",
+  "version": "0.2.0",
   "private": true,
-  "description": "FrameScout desktop workspace and reference prototype",
-  "workspaces": [
-    "apps/desktop",
-    "packages/contracts",
-    "packages/design-tokens"
-  ],
+  "type": "module",
+  "description": "FrameScout: fast local photo culling for RAW+JPEG shooters",
   "scripts": {
-    "dev": "npm --workspace @framescout/desktop run dev",
-    "dev:service": "cargo run -p framescout-local-service",
-    "web:open": "powershell -ExecutionPolicy Bypass -File scripts\\start-web.ps1",
-    "package:review": "powershell -ExecutionPolicy Bypass -File scripts\\package-review.ps1",
-    "ai:capabilities": "apps\\ai-worker\\.venv\\Scripts\\framescout-ai.exe --model models\\yolox_s.onnx --backend auto capabilities",
-    "test:ai": "apps\\ai-worker\\.venv\\Scripts\\python.exe -m pytest apps\\ai-worker\\tests -q",
-    "build": "npm --workspace @framescout/desktop run build",
-    "test": "npm --workspace @framescout/desktop run test && npm run test:contracts",
-    "test:contracts": "vitest run tests/contracts",
-    "test:python": "pytest",
-    "test:e2e": "playwright test",
-    "test:service-smoke": "node scripts/service-smoke.cjs",
-    "test:e2e:update": "playwright test --update-snapshots"
+    "dev": "vite --host 127.0.0.1 --port 5173 --strictPort",
+    "build": "tsc --noEmit && vite build",
+    "tauri": "tauri",
+    "app": "tauri dev",
+    "test": "vitest run",
+    "check": "tsc --noEmit && vitest run && cargo test --workspace"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2.11.0",
+    "@tauri-apps/plugin-dialog": "^2.7.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
   },
   "devDependencies": {
-    "@playwright/test": "^1.45.0",
-    "typescript": "^5.5.0",
-    "vitest": "^2.0.0"
+    "@tauri-apps/cli": "^2.11.0",
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
+    "@vitejs/plugin-react": "^4.3.4",
+    "typescript": "^5.6.3",
+    "vite": "^6.0.0",
+    "vitest": "^5.1.0"
   }
 }

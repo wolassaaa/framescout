@@ -1,0 +1,439 @@
+//! The photo library: one SQLite file plus a cache of derived images, both in
+//! the app's data directory. Nothing is ever written next to the photos.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use anyhow::{anyhow, Context, Result};
+use rayon::prelude::*;
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::Serialize;
+
+use crate::derive::{self, DerivedKind};
+use crate::meta::{read_meta, PhotoMeta};
+use crate::scan::scan_folder;
+
+const MIGRATIONS: &[&str] = &[r#"
+CREATE TABLE shoots (
+    id            TEXT PRIMARY KEY,
+    root          TEXT NOT NULL UNIQUE,
+    name          TEXT NOT NULL,
+    imported_at   INTEGER NOT NULL,
+    raw_only      INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE photos (
+    id            TEXT PRIMARY KEY,
+    shoot_id      TEXT NOT NULL REFERENCES shoots(id) ON DELETE CASCADE,
+    jpeg_path     TEXT NOT NULL,
+    raw_path      TEXT,
+    file_size     INTEGER NOT NULL,
+    modified_at   INTEGER NOT NULL,
+    derive_key    TEXT NOT NULL,
+    captured_at   TEXT,
+    camera        TEXT,
+    lens          TEXT,
+    focal_length  REAL,
+    exposure_time REAL,
+    aperture      REAL,
+    iso           INTEGER,
+    width         INTEGER,
+    height        INTEGER,
+    orientation   INTEGER NOT NULL DEFAULT 1
+);
+CREATE INDEX photos_by_shoot ON photos(shoot_id, captured_at, jpeg_path);
+"#];
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Shoot {
+    pub id: String,
+    pub root: String,
+    pub name: String,
+    pub imported_at: i64,
+    pub photo_count: u32,
+    pub raw_count: u32,
+    pub raw_only: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Photo {
+    pub id: String,
+    pub shoot_id: String,
+    pub file_name: String,
+    pub jpeg_path: String,
+    pub raw_path: Option<String>,
+    pub file_size: u64,
+    pub thumb_path: String,
+    pub preview_path: String,
+    pub thumb_ready: bool,
+    #[serde(flatten)]
+    pub meta: PhotoMeta,
+}
+
+pub struct Library {
+    db: Mutex<Connection>,
+    cache_dir: PathBuf,
+}
+
+impl Library {
+    pub fn open(data_dir: &Path) -> Result<Self> {
+        fs::create_dir_all(data_dir).with_context(|| format!("create {}", data_dir.display()))?;
+        let mut connection =
+            Connection::open(data_dir.join("library.sqlite")).context("open library database")?;
+        connection.pragma_update(None, "journal_mode", "WAL")?;
+        connection.pragma_update(None, "foreign_keys", "ON")?;
+        migrate(&mut connection)?;
+        Ok(Self {
+            db: Mutex::new(connection),
+            cache_dir: data_dir.join("cache"),
+        })
+    }
+
+    fn db(&self) -> std::sync::MutexGuard<'_, Connection> {
+        // A panic while holding the lock leaves SQLite itself consistent.
+        self.db
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Scans `root`, reads EXIF in parallel and records every JPEG (with its
+    /// RAW partner, if any). Re-importing the same folder refreshes it.
+    pub fn import_folder(&self, root: &Path) -> Result<Shoot> {
+        let root = fs::canonicalize(root).with_context(|| format!("open {}", root.display()))?;
+        if !root.is_dir() {
+            return Err(anyhow!("{} is not a folder", root.display()));
+        }
+        let scan = scan_folder(&root);
+        let records: Vec<(String, crate::scan::ScannedPhoto, u64, i64, PhotoMeta)> = scan
+            .photos
+            .into_par_iter()
+            .filter_map(|photo| {
+                let metadata = fs::metadata(&photo.jpeg).ok()?;
+                let modified = metadata
+                    .modified()
+                    .ok()
+                    .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+                    .map_or(0, |duration| duration.as_secs() as i64);
+                let meta = read_meta(&photo.jpeg);
+                Some((path_key(&photo.jpeg), photo, metadata.len(), modified, meta))
+            })
+            .collect();
+
+        let root_text = root.to_string_lossy().into_owned();
+        let shoot_id = hash_hex(&root_text);
+        let name = root
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| root_text.clone());
+
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        tx.execute(
+            "INSERT INTO shoots (id, root, name, imported_at, raw_only) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(id) DO UPDATE SET imported_at = excluded.imported_at, raw_only = excluded.raw_only",
+            params![shoot_id, root_text, name, unix_now(), scan.raw_only.len() as i64],
+        )?;
+        // Photos removed from the folder since the last import drop out.
+        tx.execute("DELETE FROM photos WHERE shoot_id = ?1", params![shoot_id])?;
+        {
+            let mut insert = tx.prepare(
+                "INSERT INTO photos (id, shoot_id, jpeg_path, raw_path, file_size, modified_at, derive_key,
+                    captured_at, camera, lens, focal_length, exposure_time, aperture, iso, width, height, orientation)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
+                 ON CONFLICT(id) DO NOTHING",
+            )?;
+            for (id, photo, size, modified, meta) in &records {
+                let derive_key = hash_hex(&format!("{id}:{size}:{modified}"));
+                insert.execute(params![
+                    id,
+                    shoot_id,
+                    photo.jpeg.to_string_lossy(),
+                    photo
+                        .raw
+                        .as_ref()
+                        .map(|raw| raw.to_string_lossy().into_owned()),
+                    *size as i64,
+                    modified,
+                    derive_key,
+                    meta.captured_at,
+                    meta.camera,
+                    meta.lens,
+                    meta.focal_length,
+                    meta.exposure_time,
+                    meta.aperture,
+                    meta.iso,
+                    meta.width,
+                    meta.height,
+                    meta.orientation,
+                ])?;
+            }
+        }
+        tx.commit()?;
+        drop(db);
+        self.shoot(&shoot_id)?
+            .context("shoot vanished after import")
+    }
+
+    pub fn shoots(&self) -> Result<Vec<Shoot>> {
+        let db = self.db();
+        let mut statement = db.prepare(&format!(
+            "{SHOOT_SELECT} GROUP BY s.id ORDER BY s.imported_at DESC"
+        ))?;
+        let rows = statement.query_map([], shoot_from_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn shoot(&self, id: &str) -> Result<Option<Shoot>> {
+        let db = self.db();
+        Ok(db
+            .query_row(
+                &format!("{SHOOT_SELECT} WHERE s.id = ?1 GROUP BY s.id"),
+                params![id],
+                shoot_from_row,
+            )
+            .optional()?)
+    }
+
+    /// Photos in capture order; files without a capture time sort by name at the end.
+    pub fn photos(&self, shoot_id: &str) -> Result<Vec<Photo>> {
+        let db = self.db();
+        let mut statement = db.prepare(
+            "SELECT id, shoot_id, jpeg_path, raw_path, file_size, derive_key, captured_at, camera, lens,
+                    focal_length, exposure_time, aperture, iso, width, height, orientation
+             FROM photos WHERE shoot_id = ?1
+             ORDER BY captured_at IS NULL, captured_at, jpeg_path",
+        )?;
+        let rows = statement.query_map(params![shoot_id], |row| {
+            let jpeg_path: String = row.get(2)?;
+            let derive_key: String = row.get(5)?;
+            Ok((
+                Photo {
+                    id: row.get(0)?,
+                    shoot_id: row.get(1)?,
+                    file_name: Path::new(&jpeg_path)
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_default(),
+                    jpeg_path,
+                    raw_path: row.get(3)?,
+                    file_size: row.get::<_, i64>(4)? as u64,
+                    thumb_path: String::new(),
+                    preview_path: String::new(),
+                    thumb_ready: false,
+                    meta: PhotoMeta {
+                        captured_at: row.get(6)?,
+                        camera: row.get(7)?,
+                        lens: row.get(8)?,
+                        focal_length: row.get(9)?,
+                        exposure_time: row.get(10)?,
+                        aperture: row.get(11)?,
+                        iso: row.get(12)?,
+                        width: row.get(13)?,
+                        height: row.get(14)?,
+                        orientation: row.get(15)?,
+                    },
+                },
+                derive_key,
+            ))
+        })?;
+        let mut photos = Vec::new();
+        for row in rows {
+            let (mut photo, key) = row?;
+            let thumb = self.derived_path(&key, DerivedKind::Thumb);
+            photo.thumb_ready = thumb.exists();
+            photo.thumb_path = thumb.to_string_lossy().into_owned();
+            photo.preview_path = self
+                .derived_path(&key, DerivedKind::Preview)
+                .to_string_lossy()
+                .into_owned();
+            photos.push(photo);
+        }
+        Ok(photos)
+    }
+
+    fn derived_path(&self, derive_key: &str, kind: DerivedKind) -> PathBuf {
+        let suffix = match kind {
+            DerivedKind::Thumb => "t",
+            DerivedKind::Preview => "p",
+        };
+        self.cache_dir
+            .join(&derive_key[..2])
+            .join(format!("{derive_key}_{suffix}.jpg"))
+    }
+
+    /// Returns the derived image for a photo, generating it if needed.
+    pub fn ensure_derived(&self, photo_id: &str, kind: DerivedKind) -> Result<PathBuf> {
+        let mut paths = self.ensure_kinds(photo_id, &[kind])?;
+        Ok(paths.remove(0))
+    }
+
+    /// Returns `(thumb, preview)`, generating whatever is missing from a
+    /// single read of the source.
+    pub fn ensure_all(&self, photo_id: &str) -> Result<(PathBuf, PathBuf)> {
+        let mut paths = self.ensure_kinds(photo_id, &[DerivedKind::Thumb, DerivedKind::Preview])?;
+        let preview = paths.pop().context("missing preview path")?;
+        let thumb = paths.pop().context("missing thumb path")?;
+        Ok((thumb, preview))
+    }
+
+    fn ensure_kinds(&self, photo_id: &str, kinds: &[DerivedKind]) -> Result<Vec<PathBuf>> {
+        let (jpeg_path, derive_key, orientation): (String, String, u16) = self
+            .db()
+            .query_row(
+                "SELECT jpeg_path, derive_key, orientation FROM photos WHERE id = ?1",
+                params![photo_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?
+            .with_context(|| format!("unknown photo {photo_id}"))?;
+        let paths: Vec<PathBuf> = kinds
+            .iter()
+            .map(|kind| self.derived_path(&derive_key, *kind))
+            .collect();
+        let missing: Vec<(&Path, DerivedKind)> = paths
+            .iter()
+            .zip(kinds)
+            .filter(|(path, _)| !path.exists())
+            .map(|(path, kind)| (path.as_path(), *kind))
+            .collect();
+        if !missing.is_empty() {
+            derive::generate_set(Path::new(&jpeg_path), &missing, orientation)?;
+        }
+        Ok(paths)
+    }
+}
+
+const SHOOT_SELECT: &str = "SELECT s.id, s.root, s.name, s.imported_at, s.raw_only,
+        COUNT(p.id), COUNT(p.raw_path)
+    FROM shoots s LEFT JOIN photos p ON p.shoot_id = s.id";
+
+fn shoot_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Shoot> {
+    Ok(Shoot {
+        id: row.get(0)?,
+        root: row.get(1)?,
+        name: row.get(2)?,
+        imported_at: row.get(3)?,
+        raw_only: row.get(4)?,
+        photo_count: row.get(5)?,
+        raw_count: row.get(6)?,
+    })
+}
+
+fn migrate(connection: &mut Connection) -> Result<()> {
+    let current: usize = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    for (index, sql) in MIGRATIONS.iter().enumerate().skip(current) {
+        let tx = connection.transaction()?;
+        tx.execute_batch(sql)
+            .with_context(|| format!("migration {}", index + 1))?;
+        tx.pragma_update(None, "user_version", index + 1)?;
+        tx.commit()?;
+    }
+    Ok(())
+}
+
+fn hash_hex(value: &str) -> String {
+    blake3::hash(value.as_bytes()).to_hex()[..32].to_string()
+}
+
+/// Windows paths are case-insensitive, so the id ignores case there.
+fn path_key(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    if cfg!(windows) {
+        hash_hex(&text.to_lowercase())
+    } else {
+        hash_hex(&text)
+    }
+}
+
+fn unix_now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_secs() as i64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::{Rgb, RgbImage};
+
+    fn jpeg(path: &Path) {
+        RgbImage::from_pixel(64, 48, Rgb([200, 100, 50]))
+            .save(path)
+            .unwrap();
+    }
+
+    fn fingerprint(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+        let mut files: Vec<_> = walkdir::WalkDir::new(root)
+            .into_iter()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_type().is_file())
+            .map(|entry| (entry.path().to_path_buf(), fs::read(entry.path()).unwrap()))
+            .collect();
+        files.sort();
+        files
+    }
+
+    #[test]
+    fn imports_pairs_generates_derived_images_and_never_touches_the_source() {
+        let photos_dir = tempfile::tempdir().unwrap();
+        let data_dir = tempfile::tempdir().unwrap();
+        jpeg(&photos_dir.path().join("IMG_0001.JPG"));
+        fs::write(photos_dir.path().join("IMG_0001.CR2"), b"raw bytes").unwrap();
+        jpeg(&photos_dir.path().join("IMG_0002.JPG"));
+        fs::write(photos_dir.path().join("IMG_0003.CR2"), b"raw only").unwrap();
+        let before = fingerprint(photos_dir.path());
+
+        let library = Library::open(data_dir.path()).unwrap();
+        let shoot = library.import_folder(photos_dir.path()).unwrap();
+        assert_eq!(
+            (shoot.photo_count, shoot.raw_count, shoot.raw_only),
+            (2, 1, 1)
+        );
+
+        let photos = library.photos(&shoot.id).unwrap();
+        assert_eq!(photos.len(), 2);
+        assert!(photos.iter().all(|photo| !photo.thumb_ready));
+        assert_eq!(photos[0].file_name, "IMG_0001.JPG");
+        assert!(photos[0]
+            .raw_path
+            .as_deref()
+            .unwrap()
+            .ends_with("IMG_0001.CR2"));
+
+        for photo in &photos {
+            let thumb = library
+                .ensure_derived(&photo.id, DerivedKind::Thumb)
+                .unwrap();
+            let preview = library
+                .ensure_derived(&photo.id, DerivedKind::Preview)
+                .unwrap();
+            assert!(thumb.starts_with(data_dir.path()));
+            assert!(preview.exists());
+        }
+        assert!(library
+            .photos(&shoot.id)
+            .unwrap()
+            .iter()
+            .all(|photo| photo.thumb_ready));
+        assert_eq!(before, fingerprint(photos_dir.path()));
+    }
+
+    #[test]
+    fn reimport_refreshes_the_same_shoot_and_survives_reopen() {
+        let photos_dir = tempfile::tempdir().unwrap();
+        let data_dir = tempfile::tempdir().unwrap();
+        jpeg(&photos_dir.path().join("a.jpg"));
+        {
+            let library = Library::open(data_dir.path()).unwrap();
+            library.import_folder(photos_dir.path()).unwrap();
+        }
+        jpeg(&photos_dir.path().join("b.jpg"));
+        let library = Library::open(data_dir.path()).unwrap();
+        let shoot = library.import_folder(photos_dir.path()).unwrap();
+        assert_eq!(shoot.photo_count, 2);
+        assert_eq!(library.shoots().unwrap().len(), 1);
+    }
+}

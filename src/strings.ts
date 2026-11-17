@@ -1,0 +1,37 @@
+/** All interface copy in one place (Chinese first; English can be added later). */
+export const t = {
+  appName: "FrameScout",
+  importFolder: "导入文件夹",
+  importing: "正在读取…",
+  dropHint: "把文件夹拖到这里，或点击“导入文件夹”",
+  shoots: "拍摄",
+  noShoots: "还没有导入任何拍摄",
+  photos: (count: number) => `${count.toLocaleString()} 张`,
+  withRaw: (count: number) => `含 RAW ${count.toLocaleString()}`,
+  rawOnlySkipped: (count: number) => `${count.toLocaleString()} 个 RAW 没有对应的 JPEG，未导入`,
+  cacheProgress: (done: number, total: number) => `准备照片 ${done.toLocaleString()}/${total.toLocaleString()}`,
+  grid: "网格",
+  loupe: "单张",
+  zoomOn: "100%",
+  zoomOff: "适合窗口",
+  thumbSize: "缩略图大小",
+  emptyShootTitle: "这个文件夹里没有 JPEG",
+  emptyShootBody: "FrameScout 用相机同时拍出的 JPEG 来显示和筛选，RAW 会自动跟着 JPEG 配对。",
+  welcomeTitle: "插卡、导入、开始筛",
+  welcomeBody: "选择一个文件夹（例如存储卡的 DCIM 或你的照片目录）。原始文件只会被读取，绝不会被修改。",
+  notInDesktop: "请在 FrameScout 桌面程序中打开（npm run app）。",
+  inspector: {
+    file: "文件",
+    raw: "RAW",
+    noRaw: "无 RAW",
+    captured: "拍摄时间",
+    camera: "相机",
+    lens: "镜头",
+    exposure: "曝光",
+    dimensions: "尺寸",
+    size: "大小",
+    folder: "位置"
+  },
+  shortcuts: "←→ 翻图 · G 网格 · E/Enter 单张 · Z 放大 · Esc 返回",
+  error: "出错了"
+};

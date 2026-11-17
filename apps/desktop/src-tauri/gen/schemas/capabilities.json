@@ -1,1 +1,0 @@
-{"default":{"identifier":"default","description":"FrameScout desktop permissions","local":true,"windows":["main"],"permissions":["core:default","dialog:allow-open","shell:allow-spawn"]}}

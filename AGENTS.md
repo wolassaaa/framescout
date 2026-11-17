@@ -1,18 +1,25 @@
-# FrameScout delivery rules
+# FrameScout delivery rules (v2)
 
-Before implementing or modifying product code, read `docs/framescout-master-spec.md` in full. It is the source of truth for product scope, interaction design, architecture, model choices, test requirements, and acceptance criteria.
+FrameScout v2 is a Windows desktop culling tool for RAW+JPEG shooters: import a card or folder, browse the camera JPEGs fast, cull, group, tag, then hand the result to Lightroom. The active plan is `docs/plans/2026-11-rebuild-plan.md`; build its steps in order and record each one in `docs/STATUS.md`.
 
-The proxy-first execution pack supplied with `framescout-mvp (1)` is the active delivery plan. Its sprint order and MVP boundary take precedence where they conflict with older phase documents. Record each sprint in `docs/execution-pack/STATUS.md`.
+The v1 code is preserved under the git tag `legacy-v1`. `reference/` keeps its focus/exposure algorithms (`reference/ai-worker`, with tests) and strategy files as a test oracle when porting; it is not shipped. `docs/legacy/` holds the v1 specification for background only.
+
+## Layout
+
+- `crates/core`: all logic (scanning, RAW pairing, EXIF, derived images, SQLite library). Must be testable without Tauri.
+- `src-tauri`: thin Tauri 2 commands and background jobs over `framescout-core`.
+- `src`: React + TypeScript interface. Interface copy lives in `src/strings.ts` (Chinese first).
 
 ## Non-negotiables
 
-- Keep originals immutable. All decisions are stored in the project database and written to XMP only after explicit user confirmation.
-- Local-first is the default. Never transmit images, embeddings, EXIF, or tags unless the user explicitly enables a clearly labelled cloud feature.
-- The primary review flow must be keyboard-first and feel instant. Do not add features that put a dashboard between the photographer and their images.
-- AI must expose evidence and permit immediate reversal. Never silently delete, move, or overwrite a source image.
-- Build vertical slices in the order prescribed by the master specification. Finish the test and acceptance criteria for a slice before starting the next one.
-- JPEG/proxy assets are the display and analysis sources. RAW files are optional mapped masters for metadata handoff only; do not add RAW decoding before the proxy-first MVP gate passes.
+- Source files are read-only during import, browsing, analysis and tagging. Nothing is written next to a photo except XMP sidecars after explicit confirmation.
+- Never permanently delete. Removing rejects means moving the JPEG, its RAW and its sidecar to the Windows Recycle Bin, only after the user confirms a batch, and it must be undoable. Never delete or modify files on a memory card.
+- Display and analysis use the camera JPEG. RAW files are paired by name only; do not decode RAW. (Extracting a RAW's embedded preview for RAW-only shoots is a later, separately planned step.)
+- Local-first. Cloud analysis is opt-in, clearly labelled, sends only downscaled JPEG proxies within a budget, and never sends faces, RAW, paths or EXIF. API keys go to Windows Credential Manager.
+- AI only proposes. Every suggestion shows its reason and can be reversed in one action; a human decision always wins.
+- Keyboard-first and instant: browsing must not wait on background work.
+- Models must have a recorded, redistribution-compatible licence before they are bundled.
 
-## Existing prototype
+## Checks before reporting a step done
 
-`src/framescout/` is a Python feasibility prototype for deterministic quality scoring and XMP writing. It is reference code and a test oracle; it is not the intended production desktop architecture.
+`npm run check` (TypeScript, Vitest, `cargo test --workspace`), `cargo clippy --workspace --all-targets` with no warnings, `cargo fmt --all -- --check`, and the step's acceptance criteria from the plan. Speed claims are measured with `cargo run --release -p framescout-core --example bench_import -- <folder>`.

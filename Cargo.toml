@@ -1,7 +1,12 @@
 [workspace]
 resolver = "2"
-members = [
-  "apps/local-service",
-  "apps/desktop/src-tauri",
-  "crates/storage"
-]
+members = ["crates/core", "src-tauri"]
+
+[workspace.package]
+version = "0.2.0"
+edition = "2021"
+license = "MIT"
+
+[profile.dev.package."*"]
+# Image decoding is unusably slow without optimisation, even in debug builds.
+opt-level = 3

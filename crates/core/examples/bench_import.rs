@@ -1,0 +1,71 @@
+//! Read-only speed check against a real folder:
+//! `cargo run --release -p framescout-core --example bench_import -- <photo folder> [sample]`
+//! The library and cache go to a temporary directory that is deleted afterwards.
+
+use std::time::{Instant, SystemTime};
+
+use framescout_core::{DerivedKind, Library};
+use rayon::prelude::*;
+
+fn main() -> anyhow::Result<()> {
+    let mut args = std::env::args().skip(1);
+    let folder = args.next().expect("usage: bench_import <folder> [sample]");
+    let sample: usize = args
+        .next()
+        .map_or(200, |value| value.parse().expect("sample count"));
+    // Skip photos earlier runs may have pulled into the OS file cache.
+    let offset: usize = args
+        .next()
+        .map_or(0, |value| value.parse().expect("offset"));
+    let data = tempfile::tempdir()?;
+    let library = Library::open(data.path())?;
+
+    let started = Instant::now();
+    let shoot = library.import_folder(folder.as_ref())?;
+    println!(
+        "import: {} photos ({} with RAW, {} RAW-only) in {:.2?}",
+        shoot.photo_count,
+        shoot.raw_count,
+        shoot.raw_only,
+        started.elapsed()
+    );
+
+    let photos = library.photos(&shoot.id)?;
+    let sample: Vec<_> = photos.iter().skip(offset).take(sample).collect();
+    let modified_before: Vec<SystemTime> = sample
+        .iter()
+        .map(|photo| std::fs::metadata(&photo.jpeg_path).and_then(|m| m.modified()))
+        .collect::<Result<_, _>>()?;
+
+    let first = Instant::now();
+    library.ensure_derived(&sample[0].id, DerivedKind::Preview)?;
+    println!("first preview (cold): {:.2?}", first.elapsed());
+
+    let started = Instant::now();
+    let failures = sample
+        .par_iter()
+        .skip(1)
+        .filter(|photo| library.ensure_all(&photo.id).is_err())
+        .count();
+    let elapsed = started.elapsed();
+    let count = sample.len() - 1;
+    println!(
+        "thumb+preview, one read each: {count} images in {elapsed:.2?} ({:.1} ms/image wall, {failures} failed)",
+        elapsed.as_secs_f64() * 1000.0 / count as f64
+    );
+
+    let unchanged = sample.iter().zip(&modified_before).all(|(photo, before)| {
+        std::fs::metadata(&photo.jpeg_path)
+            .and_then(|m| m.modified())
+            .ok()
+            == Some(*before)
+    });
+    println!("sources unchanged: {unchanged}");
+    if let Some(photo) = sample.first() {
+        println!(
+            "example: {} | {:?} | {:?} | {:?}",
+            photo.file_name, photo.meta.camera, photo.meta.lens, photo.meta.captured_at
+        );
+    }
+    Ok(())
+}

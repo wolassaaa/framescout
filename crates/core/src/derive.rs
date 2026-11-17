@@ -1,0 +1,238 @@
+//! Thumbnails and review previews. Sources are opened read-only; derived files
+//! live only in the app cache.
+//!
+//! Camera JPEGs are large (20–60 MP). The decoder's DCT scaling decodes them
+//! directly at 1/2, 1/4 or 1/8 size, which is several times faster than a full
+//! decode followed by a resize.
+
+use std::fs::{self, File};
+use std::io::{BufReader, BufWriter};
+use std::path::Path;
+
+use anyhow::{bail, Context, Result};
+use image::codecs::jpeg::JpegEncoder;
+use image::imageops::FilterType;
+use image::{DynamicImage, GrayImage, RgbImage};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DerivedKind {
+    Thumb,
+    Preview,
+}
+
+impl DerivedKind {
+    /// Long-edge size in pixels.
+    pub fn long_edge(self) -> u32 {
+        match self {
+            DerivedKind::Thumb => 512,
+            DerivedKind::Preview => 2560,
+        }
+    }
+
+    fn quality(self) -> u8 {
+        match self {
+            DerivedKind::Thumb => 80,
+            DerivedKind::Preview => 88,
+        }
+    }
+}
+
+/// Writes `destination` from `source`.
+pub fn generate(
+    source: &Path,
+    destination: &Path,
+    kind: DerivedKind,
+    orientation: u16,
+) -> Result<()> {
+    generate_set(source, &[(destination, kind)], orientation)
+}
+
+/// Writes several sizes from one read of the source. Camera JPEGs are tens of
+/// megabytes, so reading each once matters more than the decode itself.
+/// Each file goes to a temporary name first so a crash never leaves a
+/// half-written image that looks valid.
+pub fn generate_set(
+    source: &Path,
+    outputs: &[(&Path, DerivedKind)],
+    orientation: u16,
+) -> Result<()> {
+    let Some(largest) = outputs.iter().map(|(_, kind)| kind.long_edge()).max() else {
+        return Ok(());
+    };
+    let mut ordered: Vec<_> = outputs.to_vec();
+    ordered.sort_by_key(|(_, kind)| std::cmp::Reverse(kind.long_edge()));
+
+    // Orient once, then shrink step by step from the largest output down.
+    let mut image = apply_orientation(decode_scaled(source, largest)?, orientation);
+    for (destination, kind) in ordered {
+        image = fit_long_edge(image, kind.long_edge());
+        write_jpeg(&image, destination, kind.quality())?;
+    }
+    Ok(())
+}
+
+fn write_jpeg(image: &DynamicImage, destination: &Path, quality: u8) -> Result<()> {
+    if let Some(parent) = destination.parent() {
+        fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
+    }
+    let temporary = destination.with_extension("tmp");
+    {
+        let file =
+            File::create(&temporary).with_context(|| format!("create {}", temporary.display()))?;
+        let mut writer = BufWriter::new(file);
+        JpegEncoder::new_with_quality(&mut writer, quality)
+            .encode_image(&image.to_rgb8())
+            .context("encode derived jpeg")?;
+    }
+    fs::rename(&temporary, destination)
+        .with_context(|| format!("finalise {}", destination.display()))?;
+    Ok(())
+}
+
+fn decode_scaled(source: &Path, long_edge: u32) -> Result<DynamicImage> {
+    let file = File::open(source).with_context(|| format!("open {}", source.display()))?;
+    let mut decoder = jpeg_decoder::Decoder::new(BufReader::new(file));
+    decoder.read_info().context("read jpeg header")?;
+    let info = decoder.info().context("jpeg header missing")?;
+    let (width, height) = (u32::from(info.width), u32::from(info.height));
+    if width == 0 || height == 0 {
+        bail!("jpeg has no pixels");
+    }
+    // Ask for the smallest DCT scale that is still at least `long_edge` long.
+    let ratio = f64::from(long_edge) / f64::from(width.max(height));
+    if ratio < 1.0 {
+        let request = |side: u32| {
+            (f64::from(side) * ratio)
+                .ceil()
+                .clamp(1.0, f64::from(u16::MAX)) as u16
+        };
+        decoder
+            .scale(request(width), request(height))
+            .context("scale jpeg")?;
+    }
+    let pixels = decoder.decode().context("decode jpeg")?;
+    let info = decoder.info().context("jpeg header missing")?;
+    let (width, height) = (u32::from(info.width), u32::from(info.height));
+    let image = match info.pixel_format {
+        jpeg_decoder::PixelFormat::RGB24 => {
+            RgbImage::from_raw(width, height, pixels).map(DynamicImage::ImageRgb8)
+        }
+        jpeg_decoder::PixelFormat::L8 => {
+            GrayImage::from_raw(width, height, pixels).map(DynamicImage::ImageLuma8)
+        }
+        jpeg_decoder::PixelFormat::L16 => {
+            let gray: Vec<u8> = pixels.chunks_exact(2).map(|pair| pair[0]).collect();
+            GrayImage::from_raw(width, height, gray).map(DynamicImage::ImageLuma8)
+        }
+        jpeg_decoder::PixelFormat::CMYK32 => {
+            let rgb: Vec<u8> = pixels
+                .chunks_exact(4)
+                .flat_map(|cmyk| {
+                    let k = u16::from(cmyk[3]);
+                    [0, 1, 2].map(|index| ((u16::from(cmyk[index]) * k) / 255) as u8)
+                })
+                .collect();
+            RgbImage::from_raw(width, height, rgb).map(DynamicImage::ImageRgb8)
+        }
+    };
+    image.context("decoded buffer has the wrong size")
+}
+
+fn fit_long_edge(image: DynamicImage, long_edge: u32) -> DynamicImage {
+    if image.width().max(image.height()) <= long_edge {
+        return image;
+    }
+    // Triangle is close to Lanczos at these ratios and much cheaper.
+    image.resize(long_edge, long_edge, FilterType::Triangle)
+}
+
+pub fn apply_orientation(image: DynamicImage, orientation: u16) -> DynamicImage {
+    match orientation {
+        2 => image.fliph(),
+        3 => image.rotate180(),
+        4 => image.flipv(),
+        5 => image.rotate90().fliph(),
+        6 => image.rotate90(),
+        7 => image.rotate270().fliph(),
+        8 => image.rotate270(),
+        _ => image,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::{ImageReader, Rgb};
+
+    fn write_test_jpeg(path: &Path, width: u32, height: u32) {
+        let image = RgbImage::from_fn(width, height, |x, y| {
+            Rgb([(x % 256) as u8, (y % 256) as u8, 128])
+        });
+        image.save(path).unwrap();
+    }
+
+    #[test]
+    fn thumbnail_fits_the_long_edge_and_keeps_the_aspect_ratio() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("big.jpg");
+        let destination = dir.path().join("cache/ab/big_t.jpg");
+        write_test_jpeg(&source, 3000, 2000);
+
+        generate(&source, &destination, DerivedKind::Thumb, 1).unwrap();
+        let thumb = ImageReader::open(&destination).unwrap().decode().unwrap();
+        assert_eq!((thumb.width(), thumb.height()), (512, 341));
+        assert!(!destination.with_extension("tmp").exists());
+    }
+
+    #[test]
+    fn rotates_portrait_orientation_and_never_upscales() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("small.jpg");
+        let destination = dir.path().join("small_p.jpg");
+        write_test_jpeg(&source, 400, 300);
+
+        generate(&source, &destination, DerivedKind::Preview, 6).unwrap();
+        let preview = ImageReader::open(&destination).unwrap().decode().unwrap();
+        assert_eq!((preview.width(), preview.height()), (300, 400));
+    }
+
+    #[test]
+    fn source_bytes_are_unchanged_after_generation() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("src.jpg");
+        write_test_jpeg(&source, 1200, 800);
+        let before = fs::read(&source).unwrap();
+        generate(&source, &dir.path().join("t.jpg"), DerivedKind::Thumb, 1).unwrap();
+        generate(&source, &dir.path().join("p.jpg"), DerivedKind::Preview, 1).unwrap();
+        assert_eq!(before, fs::read(&source).unwrap());
+    }
+
+    #[test]
+    fn one_read_writes_both_sizes() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("src.jpg");
+        write_test_jpeg(&source, 4000, 3000);
+        let (thumb, preview) = (dir.path().join("t.jpg"), dir.path().join("p.jpg"));
+        generate_set(
+            &source,
+            &[
+                (&thumb, DerivedKind::Thumb),
+                (&preview, DerivedKind::Preview),
+            ],
+            8,
+        )
+        .unwrap();
+        let thumb = ImageReader::open(&thumb).unwrap().decode().unwrap();
+        let preview = ImageReader::open(&preview).unwrap().decode().unwrap();
+        assert_eq!((thumb.width(), thumb.height()), (384, 512));
+        assert_eq!((preview.width(), preview.height()), (1920, 2560));
+    }
+
+    #[test]
+    fn corrupt_jpeg_is_an_error_not_a_panic() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("bad.jpg");
+        fs::write(&source, b"\xFF\xD8garbage").unwrap();
+        assert!(generate(&source, &dir.path().join("t.jpg"), DerivedKind::Thumb, 1).is_err());
+    }
+}

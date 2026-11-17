@@ -1,51 +1,49 @@
-.venv/
-__pycache__/
-.pytest_cache/
-*.pyc
-
-node_modules/
-apps/desktop/dist/
-playwright-report/
-test-results/
-
-apps/desktop/src-tauri/target/
-target/
-models/*.onnx
-apps/ai-worker/.venv/
-apps/ai-worker/.pytest_cache/
-apps/ai-worker/**/__pycache__/
-
-# --- backup ignore (2026-10-25) ---
-node_modules/
+# Python
 .venv/
 venv/
 .cad-venv/
 .build-venv/
 __pycache__/
 *.pyc
+*.pyd
+*.egg-info/
 .pytest_cache/
 .ruff_cache/
-target/
+
+# Node / web
+node_modules/
 dist/
+playwright-report/
+test-results/
+.playwright-cli/
+
+# Rust / Tauri
+target/
+src-tauri/gen/
+
+# Build and packaging output
 build/
 .build/
 release/
-.cache/
-.worktrees/
-test-results/
-test-tmp/
-test-workspace/
-.playwright-cli/
-tmp/
 _internal/
-.env
-.env.*
-!.env.example
 *.exe
 *.msi
 *.dll
 *.pkg
-*.pyd
 
-# agent process files
+# Local models, caches and scratch data
+models/*.onnx
+.cache/
+tmp/
+test-tmp/
+test-workspace/
+
+# Secrets
+.env
+.env.*
+!.env.example
+
+# Agent process files and worktrees
 .superpowers/
+.worktrees/
+.claude/

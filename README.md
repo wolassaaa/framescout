@@ -1,51 +1,34 @@
 # FrameScout
 
-FrameScout is a local-first assistant for sports and esports photographers. Its first job is deliberately narrow: identify technical rejects (especially out-of-focus frames and frames without a person) and attach useful, portable tags to the rest of a shoot.
+本地优先的照片筛选工具，面向 RAW+JPEG 同拍的摄影师（尤其是赛车、体育这类大量连拍）。插卡或选文件夹 → 快速浏览相机 JPEG → 筛掉废片、挑出最好的、打标签 → 交给 Lightroom。全程不解码 RAW，原图只读。
 
-It does **not** decide whether a frame is an emotionally important play or the photographer's best composition. That remains a fast human second pass.
+v2 正在按 [重建计划](docs/plans/2026-11-rebuild-plan.md) 分步开发，进度见 [STATUS](docs/STATUS.md)。v1 代码保留在 git 标签 `legacy-v1`。
 
-## MVP workflow
+## 运行
 
-1. Point FrameScout at a folder of JPEG/PNG previews (or exported embedded previews from RAW files).
-2. It computes sharpness and exposure metrics, optionally detects people with a local YOLO model, and gives every image a verdict plus tags.
-3. Review `report.json`; then write standard XMP sidecars. Lightroom Classic can read ratings, labels and keywords from these sidecars.
-
-```bash
-python -m pip install -e .
-framescout /path/to/previews --detector yolo --report report.json
-# Inspect the report, then intentionally write sidecars:
-framescout /path/to/previews --detector yolo --write-xmp
-```
-
-The current Web-first build uses a bounded local ONNX worker behind the Rust terminal service. See [Local AI runtime](docs/ai-runtime.md) for setup, model provenance, GPU limits, and safety behavior.
-
-## Project status
-
-This repository now keeps two layers side by side:
-
-- `apps/ai-worker/` is the isolated Pillow/NumPy/ONNX Runtime inference worker.
-- `apps/local-service/` owns localhost commands, bounded analysis queues, terminal progress, and SQLite persistence.
-- `apps/desktop/` is the React Web UI served on localhost; Tauri is no longer the primary interface path.
-
-Local model inference and SQLite evidence persistence are now implemented. Web-native import parity, RAW embedded-preview extraction, model calibration, and XMP commit remain later work.
-
-The source of truth for the production product is [FrameScout Master Specification](docs/framescout-master-spec.md). It is written as a local-Codex handoff: read it before changing the prototype.
-
-See [product-plan.md](docs/product-plan.md) for the original product decision record and roadmap.
-
-## Desktop Phase 0
+需要 Node.js 20+、Rust（MSVC 工具链）和 WebView2（Windows 11 自带）。
 
 ```bash
 npm install
-npm run dev
-npm run test
+npm run app
 ```
 
-For the native shell:
+## 检查
 
 ```bash
-cd apps/desktop
-npm run tauri dev
+npm run check
 ```
 
-The Phase 0 shell must stay local-first and fixture-driven until Phase 1 wires project persistence and previews through typed Tauri commands.
+用真实照片测速（只读，库和缓存放在临时目录）：
+
+```bash
+cargo run --release -p framescout-core --example bench_import -- "D:\Photos\某次拍摄" 200
+```
+
+## 支持的相机
+
+显示用 JPEG，RAW 按同名配对：佳能 CR2/CR3/CRW、索尼 ARW/SRF/SR2、尼康 NEF/NRW、富士 RAF、松下 RW2、奥林巴斯 ORF、宾得 PEF、DNG，以及哈苏、三星、适马、飞思等。完整列表见 `crates/core/src/formats.rs`。
+
+## 许可
+
+MIT
