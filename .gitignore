@@ -47,3 +47,4 @@ test-workspace/
 .superpowers/
 .worktrees/
 .claude/
+.demo/

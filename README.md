@@ -32,3 +32,12 @@ cargo run --release -p framescout-core --example bench_import -- "D:\Photos\某�
 ## 许可
 
 MIT
+
+## 界面开发（演示模式）
+
+不启动桌面程序也能在浏览器里改界面：先从真实文件夹抽样生成演示数据（只读原图，输出到不会提交的 `.demo/`），再运行开发服务器。
+
+```bash
+cargo run --release -p framescout-core --example export_demo -- .demo 160 "D:\Photos\某次拍摄"
+npm run dev
+```

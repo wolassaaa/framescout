@@ -21,3 +21,16 @@ describe("format", () => {
     expect(rawExtension(null)).toBeNull();
   });
 });
+
+describe("contact-sheet labels", () => {
+  it("formats clock times, spans and frame numbers", async () => {
+    const { formatClock, formatSpan, frameNumber } = await import("./format");
+    expect(formatClock("2026-03-13T11:54:46.96")).toBe("11:54:46");
+    expect(formatClock(null)).toBeNull();
+    expect(formatSpan("2026-03-13T11:02:00", "2026-03-13T17:45:10")).toBe("2026-03-13 · 11:02–17:45");
+    expect(formatSpan("2026-03-13T11:02:00", "2026-03-15T09:00:00")).toBe("2026-03-13 → 03-15");
+    expect(formatSpan("2026-03-13T11:02:00", null)).toBe("2026-03-13 · 11:02");
+    expect(formatSpan(null, null)).toBeNull();
+    expect(frameNumber(6)).toBe("0007");
+  });
+});

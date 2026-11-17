@@ -1,9 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { fileUrl, type Photo } from "../api";
-import { gridLayout } from "../lib/navigation";
-import { rawExtension } from "../lib/format";
-
-const GAP = 6;
+import { formatClock, frameNumber, rawExtension } from "../lib/format";
+import { gridLayout, type GridShape } from "../lib/navigation";
 
 interface GridProps {
   photos: Photo[];
@@ -15,10 +13,14 @@ interface GridProps {
   onLayout: (columns: number, pageRows: number) => void;
 }
 
+const PADDING = 28;
+
+/** A contact sheet: 3:2 frames with an edge-print caption under each one. */
 export function Grid({ photos, cursor, cellSize, isReady, onSelect, onOpen, onLayout }: GridProps) {
   const scroller = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState({ width: 0, height: 0 });
   const [scrollTop, setScrollTop] = useState(0);
+  const shape: GridShape = { targetCell: cellSize, gap: 14, aspect: 2 / 3, caption: 26 };
 
   useLayoutEffect(() => {
     const element = scroller.current;
@@ -30,21 +32,22 @@ export function Grid({ photos, cursor, cellSize, isReady, onSelect, onOpen, onLa
     return () => observer.disconnect();
   }, []);
 
-  const layout = gridLayout(size.width, size.height, scrollTop, photos.length, cellSize, GAP);
-  const pitch = layout.cell + GAP;
+  const layout = gridLayout(size.width, size.height, Math.max(0, scrollTop - PADDING), photos.length, shape);
 
   useEffect(() => {
-    onLayout(layout.columns, Math.max(1, Math.floor(size.height / pitch)));
-  }, [layout.columns, size.height, pitch, onLayout]);
+    onLayout(layout.columns, Math.max(1, Math.floor(size.height / layout.rowPitch)));
+  }, [layout.columns, layout.rowPitch, size.height, onLayout]);
 
-  // Keep the cursor visible when it moves by keyboard.
+  // Keep the cursor in view when it moves by keyboard.
   useEffect(() => {
     const element = scroller.current;
     if (!element || size.width === 0) return;
-    const top = Math.floor(cursor / layout.columns) * pitch;
-    if (top < element.scrollTop) element.scrollTop = top;
-    else if (top + pitch > element.scrollTop + element.clientHeight) element.scrollTop = top + pitch - element.clientHeight;
-  }, [cursor, layout.columns, pitch, size.width]);
+    const top = PADDING + Math.floor(cursor / layout.columns) * layout.rowPitch;
+    const bottom = top + layout.rowPitch;
+    if (top - PADDING < element.scrollTop) element.scrollTop = top - PADDING;
+    else if (bottom + PADDING > element.scrollTop + element.clientHeight)
+      element.scrollTop = bottom + PADDING - element.clientHeight;
+  }, [cursor, layout.columns, layout.rowPitch, size.width]);
 
   const cells = [];
   for (let row = layout.firstRow; row <= layout.lastRow; row += 1) {
@@ -54,30 +57,42 @@ export function Grid({ photos, cursor, cellSize, isReady, onSelect, onOpen, onLa
       if (!photo) break;
       const raw = rawExtension(photo.rawPath);
       cells.push(
-        <div
+        <figure
           key={photo.id}
-          className={index === cursor ? "cell selected" : "cell"}
-          style={{ width: layout.cell, height: layout.cell, transform: `translate(${column * pitch}px, ${row * pitch}px)` }}
-          onClick={() => onSelect(index)}
+          className={index === cursor ? "frame is-cursor" : "frame"}
+          style={{
+            width: layout.cell,
+            transform: `translate(${column * (layout.cell + shape.gap)}px, ${row * layout.rowPitch}px)`
+          }}
+          onMouseDown={() => onSelect(index)}
           onDoubleClick={() => onOpen(index)}
         >
-          {isReady(photo.id) ? (
-            <img src={fileUrl(photo.thumbPath)} alt={photo.fileName} draggable={false} decoding="async" />
-          ) : (
-            <div className="cell-placeholder" />
-          )}
-          <div className="cell-caption">
-            <span>{photo.fileName}</span>
-            {raw && <span className="badge">{raw}</span>}
+          <div className="frame-image" style={{ height: layout.imageHeight }}>
+            {isReady(photo.id) ? (
+              <img
+                src={fileUrl(photo.thumbPath)}
+                alt={photo.fileName}
+                draggable={false}
+                decoding="async"
+                onLoad={(event) => event.currentTarget.classList.add("loaded")}
+              />
+            ) : (
+              <span className="frame-pending" />
+            )}
           </div>
-        </div>
+          <figcaption className="edge-print">
+            <span className="edge-number">{frameNumber(index)}</span>
+            <span className="edge-time">{formatClock(photo.capturedAt) ?? photo.fileName}</span>
+            {raw && <span className="edge-raw">{raw}</span>}
+          </figcaption>
+        </figure>
       );
     }
   }
 
   return (
-    <div className="grid-scroller" ref={scroller} onScroll={(event) => setScrollTop(event.currentTarget.scrollTop)}>
-      <div className="grid-canvas" style={{ height: Math.max(0, layout.rows * pitch - GAP) }}>
+    <div className="sheet" ref={scroller} onScroll={(event) => setScrollTop(event.currentTarget.scrollTop)}>
+      <div className="sheet-canvas" style={{ height: Math.max(0, layout.rows * layout.rowPitch - shape.gap) }}>
         {cells}
       </div>
     </div>

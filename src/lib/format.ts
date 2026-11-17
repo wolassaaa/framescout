@@ -42,3 +42,23 @@ export function rawExtension(path: string | null): string | null {
   const dot = path.lastIndexOf(".");
   return dot < 0 ? null : path.slice(dot + 1).toUpperCase();
 }
+
+/** "2026-11-16T14:03:22.45" → "14:03:22". */
+export function formatClock(value: string | null): string | null {
+  return value && value.length >= 19 ? value.slice(11, 19) : null;
+}
+
+/** A shoot's span: "2026-03-13 · 11:02–17:45", or "2026-03-13 → 03-15" across days. */
+export function formatSpan(first: string | null, last: string | null): string | null {
+  if (!first) return null;
+  const day = first.slice(0, 10);
+  const start = first.slice(11, 16);
+  if (!last || last === first) return `${day} · ${start}`;
+  if (last.slice(0, 10) === day) return `${day} · ${start}–${last.slice(11, 16)}`;
+  return `${day} → ${last.slice(5, 10)}`;
+}
+
+/** Frame number for the contact sheet: 7 → "0007". */
+export function frameNumber(index: number): string {
+  return String(index + 1).padStart(4, "0");
+}

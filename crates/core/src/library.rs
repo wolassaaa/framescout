@@ -55,6 +55,10 @@ pub struct Shoot {
     pub photo_count: u32,
     pub raw_count: u32,
     pub raw_only: u32,
+    pub first_captured: Option<String>,
+    pub last_captured: Option<String>,
+    /// Thumbnail of the first photo, once it exists.
+    pub cover_path: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -124,10 +128,7 @@ impl Library {
 
         let root_text = root.to_string_lossy().into_owned();
         let shoot_id = hash_hex(&root_text);
-        let name = root
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| root_text.clone());
+        let name = shoot_name(&root).unwrap_or_else(|| root_text.clone());
 
         let mut db = self.db();
         let tx = db.transaction()?;
@@ -183,18 +184,44 @@ impl Library {
             "{SHOOT_SELECT} GROUP BY s.id ORDER BY s.imported_at DESC"
         ))?;
         let rows = statement.query_map([], shoot_from_row)?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        let mut shoots: Vec<Shoot> = rows.collect::<rusqlite::Result<_>>()?;
+        for shoot in &mut shoots {
+            shoot.cover_path = self.cover(&db, &shoot.id)?;
+        }
+        Ok(shoots)
+    }
+
+    fn cover(&self, db: &Connection, shoot_id: &str) -> Result<Option<String>> {
+        let key: Option<String> = db
+            .query_row(
+                "SELECT derive_key FROM photos WHERE shoot_id = ?1
+                 ORDER BY captured_at IS NULL, captured_at, jpeg_path LIMIT 1",
+                params![shoot_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(key
+            .map(|key| self.derived_path(&key, DerivedKind::Thumb))
+            .filter(|path| path.exists())
+            .map(|path| path.to_string_lossy().into_owned()))
     }
 
     pub fn shoot(&self, id: &str) -> Result<Option<Shoot>> {
         let db = self.db();
-        Ok(db
+        let shoot = db
             .query_row(
                 &format!("{SHOOT_SELECT} WHERE s.id = ?1 GROUP BY s.id"),
                 params![id],
                 shoot_from_row,
             )
-            .optional()?)
+            .optional()?;
+        match shoot {
+            Some(mut shoot) => {
+                shoot.cover_path = self.cover(&db, &shoot.id)?;
+                Ok(Some(shoot))
+            }
+            None => Ok(None),
+        }
     }
 
     /// Photos in capture order; files without a capture time sort by name at the end.
@@ -307,7 +334,7 @@ impl Library {
 }
 
 const SHOOT_SELECT: &str = "SELECT s.id, s.root, s.name, s.imported_at, s.raw_only,
-        COUNT(p.id), COUNT(p.raw_path)
+        COUNT(p.id), COUNT(p.raw_path), MIN(p.captured_at), MAX(p.captured_at)
     FROM shoots s LEFT JOIN photos p ON p.shoot_id = s.id";
 
 fn shoot_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Shoot> {
@@ -319,6 +346,9 @@ fn shoot_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Shoot> {
         raw_only: row.get(4)?,
         photo_count: row.get(5)?,
         raw_count: row.get(6)?,
+        first_captured: row.get(7)?,
+        last_captured: row.get(8)?,
+        cover_path: None,
     })
 }
 
@@ -332,6 +362,27 @@ fn migrate(connection: &mut Connection) -> Result<()> {
         tx.commit()?;
     }
     Ok(())
+}
+
+/// Camera folders like `100EOSR5` or `101MSDCF` say little on their own, so
+/// they are named after their parent as well: `3.13 · 100EOSR5`.
+fn shoot_name(root: &Path) -> Option<String> {
+    let name = root.file_name()?.to_string_lossy().into_owned();
+    let camera_folder = name.len() == 8
+        && name.is_char_boundary(3)
+        && name[..3].bytes().all(|byte| byte.is_ascii_digit())
+        && name[3..]
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_');
+    let parent = root
+        .parent()
+        .and_then(Path::file_name)
+        .map(|parent| parent.to_string_lossy().into_owned())
+        .filter(|parent| !parent.eq_ignore_ascii_case("DCIM"));
+    match (camera_folder, parent) {
+        (true, Some(parent)) => Some(format!("{parent} · {name}")),
+        _ => Some(name),
+    }
 }
 
 fn hash_hex(value: &str) -> String {
@@ -419,6 +470,22 @@ mod tests {
             .iter()
             .all(|photo| photo.thumb_ready));
         assert_eq!(before, fingerprint(photos_dir.path()));
+    }
+
+    #[test]
+    fn camera_folders_are_named_after_their_parent() {
+        assert_eq!(
+            shoot_name(Path::new("G:/F1/3.13/100EOSR5")).as_deref(),
+            Some("3.13 · 100EOSR5")
+        );
+        assert_eq!(
+            shoot_name(Path::new("E:/DCIM/100CANON")).as_deref(),
+            Some("100CANON")
+        );
+        assert_eq!(
+            shoot_name(Path::new("D:/Photos/Shanghai GP")).as_deref(),
+            Some("Shanghai GP")
+        );
     }
 
     #[test]

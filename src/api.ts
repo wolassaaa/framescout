@@ -9,6 +9,9 @@ export interface Shoot {
   photoCount: number;
   rawCount: number;
   rawOnly: number;
+  firstCaptured: string | null;
+  lastCaptured: string | null;
+  coverPath: string | null;
 }
 
 export interface Photo {
@@ -50,18 +53,65 @@ export interface CacheProgress {
   total: number;
 }
 
+interface Backend {
+  listShoots(): Promise<Shoot[]>;
+  importFolder(path: string): Promise<OpenedShoot>;
+  openShoot(shootId: string): Promise<OpenedShoot>;
+  ensurePreview(photoId: string): Promise<string>;
+  onDerived(handler: (event: DerivedEvent) => void): Promise<UnlistenFn>;
+  onCacheProgress(handler: (event: CacheProgress) => void): Promise<UnlistenFn>;
+}
+
 export const inDesktopApp = isTauri();
 
-export const api = {
+/**
+ * Browser-only demo for working on the interface without the desktop shell.
+ * It reads `.demo/manifest.json`, which `export_demo` builds from real folders,
+ * and is only available from the Vite dev server.
+ */
+export const inDemo = !inDesktopApp && import.meta.env.DEV;
+
+const desktopBackend: Backend = {
   listShoots: () => invoke<Shoot[]>("list_shoots"),
-  importFolder: (path: string) => invoke<OpenedShoot>("import_folder", { path }),
-  openShoot: (shootId: string) => invoke<OpenedShoot>("open_shoot", { shootId }),
-  ensurePreview: (photoId: string) => invoke<string>("ensure_preview", { photoId }),
-  onDerived: (handler: (event: DerivedEvent) => void): Promise<UnlistenFn> =>
-    listen<DerivedEvent>("derived", (event) => handler(event.payload)),
-  onCacheProgress: (handler: (event: CacheProgress) => void): Promise<UnlistenFn> =>
-    listen<CacheProgress>("cache-progress", (event) => handler(event.payload))
+  importFolder: (path) => invoke<OpenedShoot>("import_folder", { path }),
+  openShoot: (shootId) => invoke<OpenedShoot>("open_shoot", { shootId }),
+  ensurePreview: (photoId) => invoke<string>("ensure_preview", { photoId }),
+  onDerived: (handler) => listen<DerivedEvent>("derived", (event) => handler(event.payload)),
+  onCacheProgress: (handler) => listen<CacheProgress>("cache-progress", (event) => handler(event.payload))
 };
 
+interface DemoManifest {
+  shoots: Shoot[];
+  photos: Record<string, Photo[]>;
+}
+
+let manifest: Promise<DemoManifest> | null = null;
+const demoManifest = (): Promise<DemoManifest> =>
+  (manifest ??= fetch("/demo/manifest.json").then((response) => response.json() as Promise<DemoManifest>));
+
+const demoBackend: Backend = {
+  listShoots: async () => (await demoManifest()).shoots,
+  importFolder: async () => {
+    throw new Error("演示模式不能导入，请在桌面程序中使用。");
+  },
+  openShoot: async (shootId) => {
+    const data = await demoManifest();
+    const shoot = data.shoots.find((item) => item.id === shootId);
+    if (!shoot) throw new Error(`unknown shoot ${shootId}`);
+    return { shoot, photos: data.photos[shootId] ?? [] };
+  },
+  ensurePreview: async (photoId) => {
+    const photo = Object.values((await demoManifest()).photos)
+      .flat()
+      .find((item) => item.id === photoId);
+    if (!photo) throw new Error(`unknown photo ${photoId}`);
+    return photo.previewPath;
+  },
+  onDerived: async () => () => {},
+  onCacheProgress: async () => () => {}
+};
+
+export const api: Backend = inDesktopApp ? desktopBackend : demoBackend;
+
 /** Local cache file → URL the webview can load. */
-export const fileUrl = (path: string) => convertFileSrc(path);
+export const fileUrl = (path: string) => (inDesktopApp ? convertFileSrc(path) : path);

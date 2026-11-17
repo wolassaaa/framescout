@@ -26,3 +26,14 @@ Tests: `framescout-core` 12 Rust tests (pairing, EXIF parsing, sizes, orientatio
 Not yet verified: the ≤ 50 ms frame-to-frame target and the window itself were not driven by an automated test. The UI has been compiled and launched but not checked on screen by the agent.
 
 Next: step 2 — keep/reject/stars/colour labels with undo, metadata filters, burst grouping and compare.
+
+## Interface redesign — "darkroom contact sheet" (2026-11-17)
+
+Replaced the generic three-column layout (and anything resembling v1's "Midnight Pit Wall" dashboard) with:
+
+- A library home of shoot cards with cover frames, serif titles and capture spans; camera folders such as `100EOSR5` are named with their parent (`3.13 · 100EOSR5`).
+- A contact-sheet grid of 3:2 frames with edge-print captions (frame number, capture time, RAW type) and a grease-pencil mark on the current frame.
+- A full-bleed loupe with viewfinder-style corner readouts and a filmstrip; photo details moved into a sheet toggled with `I`.
+- Warm carbon chrome with grain only outside the photos; Fraunces, Hanken Grotesk and Martian Mono bundled locally (no network fonts).
+
+For interface work without the desktop shell, `export_demo` builds a sample from real folders into the git-ignored `.demo/`, which only the Vite dev server serves (`npm run dev`). Checked in the browser at 1440×900 and the pane's own size on 480 sampled R5 frames. Checks: 13 Rust tests, 7 Vitest tests, clippy, rustfmt, production build (no demo files in `dist`).

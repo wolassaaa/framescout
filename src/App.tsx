@@ -1,11 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { open as openDialog } from "@tauri-apps/plugin-dialog";
-import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { api, fileUrl, inDesktopApp, type CacheProgress, type OpenedShoot, type Shoot } from "./api";
+import { api, fileUrl, inDemo, inDesktopApp, type CacheProgress, type OpenedShoot, type Shoot } from "./api";
 import { Grid } from "./components/Grid";
 import { Inspector } from "./components/Inspector";
+import { Library } from "./components/Library";
 import { Loupe } from "./components/Loupe";
-import { Sidebar } from "./components/Sidebar";
+import { formatSpan } from "./lib/format";
 import { moveCursor, type NavKey, type View } from "./lib/navigation";
 import { t } from "./strings";
 
@@ -18,8 +17,11 @@ export function App() {
   const [cursor, setCursor] = useState(0);
   const [view, setView] = useState<View>("grid");
   const [zoomed, setZoomed] = useState(false);
-  const [cellSize, setCellSize] = useState(200);
+  const [showInfo, setShowInfo] = useState(false);
+  const [showKeys, setShowKeys] = useState(true);
+  const [cellSize, setCellSize] = useState(240);
   const [importing, setImporting] = useState(false);
+  const [dragging, setDragging] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [progress, setProgress] = useState<CacheProgress | null>(null);
   const [readyThumbs, setReadyThumbs] = useState<Set<string>>(new Set());
@@ -38,15 +40,19 @@ export function App() {
     api.listShoots().then(setShoots).catch((reason) => setError(String(reason)));
   }, []);
 
-  const show = useCallback((opened: OpenedShoot) => {
-    setCurrent(opened);
-    setCursor(0);
-    setZoomed(false);
-    setProgress(null);
-    setReadyThumbs(new Set(opened.photos.filter((item) => item.thumbReady).map((item) => item.id)));
-    setPreviews(new Map());
-    refreshShoots();
-  }, [refreshShoots]);
+  const show = useCallback(
+    (opened: OpenedShoot) => {
+      setCurrent(opened);
+      setCursor(0);
+      setView("grid");
+      setZoomed(false);
+      setProgress(null);
+      setReadyThumbs(new Set(opened.photos.filter((item) => item.thumbReady).map((item) => item.id)));
+      setPreviews(new Map());
+      refreshShoots();
+    },
+    [refreshShoots]
+  );
 
   const importPath = useCallback(
     async (path: string) => {
@@ -54,7 +60,6 @@ export function App() {
       setError(null);
       try {
         show(await api.importFolder(path));
-        setView("grid");
       } catch (reason) {
         setError(String(reason));
       } finally {
@@ -65,7 +70,9 @@ export function App() {
   );
 
   const chooseFolder = useCallback(async () => {
-    const selected = await openDialog({ directory: true, multiple: false });
+    if (!inDesktopApp) return;
+    const { open } = await import("@tauri-apps/plugin-dialog");
+    const selected = await open({ directory: true, multiple: false });
     if (typeof selected === "string") await importPath(selected);
   }, [importPath]);
 
@@ -77,9 +84,15 @@ export function App() {
     [show]
   );
 
+  const backToLibrary = useCallback(() => {
+    setCurrent(null);
+    setShowInfo(false);
+    refreshShoots();
+  }, [refreshShoots]);
+
   // Background cache events arrive one per photo; apply them once per frame.
   useEffect(() => {
-    if (!inDesktopApp) return;
+    if (!inDesktopApp && !inDemo) return;
     refreshShoots();
     const flush = () => {
       const batch = pending.current;
@@ -106,11 +119,19 @@ export function App() {
         else pending.current.previews.push([event.photoId, event.path]);
         schedule();
       }),
-      api.onCacheProgress(setProgress),
-      getCurrentWebview().onDragDropEvent((event) => {
-        if (event.payload.type === "drop" && event.payload.paths[0]) void importPath(event.payload.paths[0]);
-      })
+      api.onCacheProgress(setProgress)
     ];
+    if (inDesktopApp) {
+      subscriptions.push(
+        import("@tauri-apps/api/webview").then(({ getCurrentWebview }) =>
+          getCurrentWebview().onDragDropEvent((event) => {
+            const type = event.payload.type;
+            setDragging(type === "enter" || type === "over");
+            if (event.payload.type === "drop" && event.payload.paths[0]) void importPath(event.payload.paths[0]);
+          })
+        )
+      );
+    }
     return () => subscriptions.forEach((subscription) => void subscription.then((unlisten) => unlisten()));
   }, [refreshShoots, importPath]);
 
@@ -145,6 +166,10 @@ export function App() {
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.target instanceof HTMLInputElement || event.ctrlKey || event.metaKey || event.altKey) return;
+      if (!current) {
+        if (event.key.toLowerCase() === "o") void chooseFolder();
+        return;
+      }
       if (NAV_KEYS.has(event.key)) {
         event.preventDefault();
         const { columns, pageRows } = gridShape.current;
@@ -160,16 +185,25 @@ export function App() {
         case "enter":
           if (photos.length) setView("loupe");
           break;
-        case "escape":
-          if (zoomed) setZoomed(false);
-          else setView("grid");
-          break;
         case "z":
-          if (view === "loupe") setZoomed((value) => !value);
-          else if (photos.length) {
+          if (!photos.length) break;
+          if (view === "grid") {
             setView("loupe");
             setZoomed(true);
-          }
+          } else setZoomed((value) => !value);
+          break;
+        case "i":
+          setShowInfo((value) => !value);
+          break;
+        case "?":
+        case "/":
+          setShowKeys((value) => !value);
+          break;
+        case "escape":
+          if (zoomed) setZoomed(false);
+          else if (view === "loupe") setView("grid");
+          else if (showInfo) setShowInfo(false);
+          else backToLibrary();
           break;
         default:
           return;
@@ -178,17 +212,16 @@ export function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [photos.length, view, zoomed]);
+  }, [current, photos.length, view, zoomed, showInfo, backToLibrary, chooseFolder]);
 
   const isReady = useCallback((photoId: string) => readyThumbs.has(photoId), [readyThumbs]);
 
   const status = useMemo(() => {
-    if (!progress || progress.shootId !== current?.shoot.id) return null;
-    if (progress.done < progress.total) return { label: t.cacheProgress(progress.done, progress.total), value: progress.done / progress.total };
-    return null;
+    if (!progress || progress.shootId !== current?.shoot.id || progress.done >= progress.total) return null;
+    return { label: t.cacheProgress(progress.done, progress.total), value: progress.done / Math.max(1, progress.total) };
   }, [progress, current?.shoot.id]);
 
-  if (!inDesktopApp) {
+  if (!inDesktopApp && !inDemo) {
     return (
       <div className="standalone">
         <p>{t.notInDesktop}</p>
@@ -198,115 +231,126 @@ export function App() {
 
   return (
     <div className="app">
-      <Sidebar
-        shoots={shoots}
-        currentId={current?.shoot.id ?? null}
-        importing={importing}
-        onImport={() => void chooseFolder()}
-        onOpen={openShoot}
-      />
-      <main className="workspace">
-        <header className="toolbar">
-          <div className="toolbar-title">
-            {current ? (
-              <>
-                <strong>{current.shoot.name}</strong>
-                <span className="muted">
-                  {t.photos(current.shoot.photoCount)}
-                  {current.shoot.rawCount > 0 && ` · ${t.withRaw(current.shoot.rawCount)}`}
-                </span>
-                {current.shoot.rawOnly > 0 && <span className="warning">{t.rawOnlySkipped(current.shoot.rawOnly)}</span>}
-              </>
-            ) : null}
-          </div>
-          {current && photos.length > 0 && (
-            <div className="toolbar-controls">
-              {view === "grid" ? (
-                <label className="size-control" title={t.thumbSize}>
-                  <input
-                    type="range"
-                    min={120}
-                    max={360}
-                    step={20}
-                    value={cellSize}
-                    onChange={(event) => setCellSize(Number(event.target.value))}
-                  />
-                </label>
-              ) : (
-                <button className="ghost-button" onClick={() => setZoomed((value) => !value)}>
-                  {zoomed ? t.zoomOff : t.zoomOn}
-                </button>
+      {error && (
+        <div className="toast" role="alert">
+          <strong>{t.error}</strong>
+          <span>{error}</span>
+          <button className="icon-button" onClick={() => setError(null)} aria-label={t.dismiss}>
+            ×
+          </button>
+        </div>
+      )}
+
+      {dragging && (
+        <div className="drop-veil">
+          <span>{t.dropNow}</span>
+        </div>
+      )}
+
+      {!current ? (
+        <Library shoots={shoots} importing={importing} onImport={() => void chooseFolder()} onOpen={openShoot} />
+      ) : (
+        <div className={`workspace view-${view}`}>
+          <header className="topbar">
+            <button className="back-link" onClick={backToLibrary}>
+              <span aria-hidden>←</span> {t.library}
+            </button>
+            <div className="topbar-title">
+              <h1>{current.shoot.name}</h1>
+              <span className="mono faint">
+                {[formatSpan(current.shoot.firstCaptured, current.shoot.lastCaptured), t.photos(current.shoot.photoCount)]
+                  .filter(Boolean)
+                  .join("  ·  ")}
+              </span>
+              {current.shoot.rawOnly > 0 && <span className="caution">{t.rawOnlySkipped(current.shoot.rawOnly)}</span>}
+            </div>
+            <div className="topbar-tools">
+              {view === "grid" && (
+                <input
+                  className="density"
+                  type="range"
+                  min={140}
+                  max={420}
+                  step={20}
+                  value={cellSize}
+                  onChange={(event) => setCellSize(Number(event.target.value))}
+                  aria-label="缩略图大小"
+                />
               )}
-              <div className="segmented">
-                <button className={view === "grid" ? "active" : ""} onClick={() => setView("grid")}>
+              <div className="switch" role="tablist">
+                <button role="tab" aria-selected={view === "grid"} onClick={() => setView("grid")}>
                   {t.grid}
                 </button>
-                <button className={view === "loupe" ? "active" : ""} onClick={() => setView("loupe")}>
+                <button role="tab" aria-selected={view === "loupe"} onClick={() => photos.length && setView("loupe")}>
                   {t.loupe}
                 </button>
               </div>
             </div>
-          )}
-          {status && (
-            <div className="progress" title={status.label}>
-              <div className="progress-bar" style={{ width: `${Math.round(status.value * 100)}%` }} />
-              <span>{status.label}</span>
-            </div>
-          )}
-        </header>
+            {status && (
+              <div className="progress" title={status.label}>
+                <i style={{ transform: `scaleX(${status.value})` }} />
+                <span className="mono">{status.label}</span>
+              </div>
+            )}
+          </header>
 
-        {error && (
-          <div className="error-banner" role="alert">
-            <strong>{t.error}</strong> {error}
-            <button className="ghost-button" onClick={() => setError(null)}>
-              ×
-            </button>
-          </div>
-        )}
+          <main className="stage">
+            {photos.length === 0 ? (
+              <div className="library-empty">
+                <h1>{t.emptyShootTitle}</h1>
+                <p>{t.emptyShootBody}</p>
+              </div>
+            ) : view === "grid" ? (
+              <Grid
+                photos={photos}
+                cursor={cursor}
+                cellSize={cellSize}
+                isReady={isReady}
+                onSelect={setCursor}
+                onOpen={(index) => {
+                  setCursor(index);
+                  setView("loupe");
+                }}
+                onLayout={onLayout}
+              />
+            ) : (
+              <Loupe
+                photos={photos}
+                cursor={cursor}
+                previewPath={photo ? previews.get(photo.id) : undefined}
+                zoomed={zoomed}
+                isReady={isReady}
+                onSelect={setCursor}
+                onToggleZoom={() => setZoomed((value) => !value)}
+              />
+            )}
+            {showInfo && <Inspector photo={photo} onClose={() => setShowInfo(false)} />}
+          </main>
 
-        <section className="stage">
-          {!current ? (
-            <div className="empty-state">
-              <h1>{t.welcomeTitle}</h1>
-              <p>{t.welcomeBody}</p>
-              <button className="primary-button large" onClick={() => void chooseFolder()} disabled={importing}>
-                {importing ? t.importing : t.importFolder}
-              </button>
-              <p className="muted small">{t.dropHint}</p>
-            </div>
-          ) : photos.length === 0 ? (
-            <div className="empty-state">
-              <h1>{t.emptyShootTitle}</h1>
-              <p>{t.emptyShootBody}</p>
-            </div>
-          ) : view === "grid" ? (
-            <Grid
-              photos={photos}
-              cursor={cursor}
-              cellSize={cellSize}
-              isReady={isReady}
-              onSelect={setCursor}
-              onOpen={(index) => {
-                setCursor(index);
-                setView("loupe");
-              }}
-              onLayout={onLayout}
-            />
-          ) : (
-            <Loupe
-              photos={photos}
-              cursor={cursor}
-              previewPath={photo ? previews.get(photo.id) : undefined}
-              zoomed={zoomed}
-              isReady={isReady}
-              onSelect={setCursor}
-              onToggleZoom={() => setZoomed((value) => !value)}
-            />
+          {showKeys && (
+            <footer className="keys">
+              <Key caps={["←", "→"]} label={t.keys.browse} />
+              <Key caps={["G"]} label={t.keys.grid} />
+              <Key caps={["E"]} label={t.keys.loupe} />
+              <Key caps={["Z"]} label={t.keys.zoom} />
+              <Key caps={["I"]} label={t.keys.info} />
+              <Key caps={["Esc"]} label={t.keys.back} />
+              <Key caps={["?"]} label={t.keys.help} />
+            </footer>
           )}
-        </section>
-        <footer className="statusbar muted">{t.shortcuts}</footer>
-      </main>
-      <Inspector photo={photo} index={cursor} count={photos.length} />
+        </div>
+      )}
     </div>
+  );
+}
+
+function Key({ caps, label }: { caps: string[]; label: string }) {
+  return (
+    <span className="key">
+      {caps.map((cap) => (
+        <kbd key={cap}>{cap}</kbd>
+      ))}
+      <span>{label}</span>
+    </span>
   );
 }

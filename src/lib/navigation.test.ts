@@ -20,17 +20,21 @@ describe("moveCursor", () => {
 });
 
 describe("gridLayout", () => {
-  it("fits whole cells into the width and windows the rows", () => {
-    const layout = gridLayout(1000, 600, 0, 1000, 200, 8);
+  const shape = { targetCell: 240, gap: 8, aspect: 2 / 3, caption: 24 };
+
+  it("fits whole cells into the width with 3:2 image boxes and a caption", () => {
+    const layout = gridLayout(1000, 600, 0, 1000, shape);
     expect(layout.columns).toBe(4);
     expect(layout.cell).toBe(244);
+    expect(layout.imageHeight).toBe(163);
+    expect(layout.rowPitch).toBe(163 + 24 + 8);
     expect(layout.rows).toBe(250);
     expect(layout.firstRow).toBe(0);
     expect(layout.lastRow).toBeLessThan(10);
   });
 
   it("follows the scroll position", () => {
-    const layout = gridLayout(1000, 600, 252 * 100, 1000, 200, 8);
+    const layout = gridLayout(1000, 600, 195 * 100, 1000, shape);
     expect(layout.firstRow).toBe(97);
     expect(layout.lastRow).toBeGreaterThan(100);
   });
