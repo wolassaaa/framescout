@@ -66,3 +66,121 @@ Checks: 17 Rust tests, 15 Vitest tests, clippy, rustfmt, production build.
 Not yet verified: the desktop window itself (the `apply_marks` command compiles and is covered through the core tests, but the agent did not drive the Tauri window).
 
 Next: step 3 — move rejects (JPEG + RAW + sidecar) to the Recycle Bin after confirmation, with undo; write XMP that merges with existing sidecars.
+
+## Step 3 — finishing: Recycle Bin and XMP (2026-11-22)
+
+Delivered:
+
+- A finishing page (`F`, or 收尾 in the top bar). It shows kept / rejected (with the total size of the files that would move) / unflagged, a switch for each of the two actions, and the choice of colour-label language. Nothing moves and nothing is written until the user confirms (the button, or `Ctrl+Enter`; a bare `Enter` does nothing). Afterwards it shows what happened and offers undo.
+- Recycle Bin. A rejected photo moves as a whole: the JPEG, its RAW and its sidecars (`IMG_1.xmp`, and `IMG_1.CR3.xmp` / `IMG_1.JPG.xmp` if present). `IMG_1.xmp` stays when another file in the folder shares the name. If one file of a photo will not move, the files of that photo that already moved are brought back, so a photo is never split between its folder and the bin; the photos the run had not reached get another pass.
+- No permanent deletion. Asked to run without dialogs, Windows deletes for good whatever it cannot recycle and reports success, so there are two checks. Before the shell is called: only a fixed volume with a working bin is accepted (removable, network, optical, RAM disk and unknown volumes are refused, as is a volume whose bin is switched off, or a file larger than the bin). Inside the shell operation: a callback fails any item Windows is not going to recycle, which stops the batch. A photo under `DCIM` at the root of its volume counts as being on a card, which refuses both recycling and sidecars. `crates/core` has no call that deletes a file outside its tests.
+- Undo. Every run is recorded in the library (migration 3), so undo also works after a restart. Files return from the bin to where they were; a file whose place has been taken stays in the bin (checked before the shell call and again inside it). A merged sidecar gets its previous bytes back from a copy kept in the app's data folder; a sidecar FrameScout created goes to the Recycle Bin; a sidecar another program has changed since is left alone. Recycled photos keep their rows and decisions, hidden, through re-import.
+- XMP. `xmp:Rating` (1–5), `xmp:Label`, and for kept photos `xmpDM:pick="1"` with `xmpDM:good="true"`. A new sidecar is `<raw name>.xmp` next to the RAW. An existing sidecar is merged by changing only the bytes of those values (or adding them as attributes); the result is read back and the merge is refused if any other element, attribute, text, comment or processing instruction differs. A mark that is not set in FrameScout does not clear a value the sidecar already has. A sidecar that is not UTF-8, not XML, or shaped unusually is left untouched and listed. Nothing but `.xmp` files is ever written next to photos, not even temporary files.
+
+What Lightroom Classic does, looked up before deciding (community experts and Adobe help; nothing was tried in Lightroom here):
+
+- It reads `.xmp` sidecars only for proprietary RAW. For a JPEG it reads only metadata inside the file, so a photo with a JPEG and no RAW cannot be reached by a sidecar. FrameScout writes nothing for those photos and says how many there are. **Open decision for the user:** leave it so, or add an opt-in that writes into the JPEG itself, which the project rules currently forbid.
+- With Lightroom's default preference the JPEG of a RAW+JPEG pair is not imported separately and the RAW picks up `IMG_1.xmp`. With "Treat JPEG files next to raw files as separate photos" on, the JPEG gets nothing.
+- `xmp:Label` is matched as text against the names in the active colour label set, so the label language is a choice on the finishing page (红色… or Red…). The Chinese names come from a single source.
+- Pick flags are read from XMP since Lightroom Classic 13.2. No source confirms this for a sidecar written by another program.
+- Photos already in a catalog need Metadata → Read Metadata from File; importing must go through the Files section, not Devices.
+
+Acceptance:
+
+| Check | Result |
+| --- | --- |
+| JPEG, RAW and sidecar move together | Rust tests, with a stand-in bin and with the real Recycle Bin |
+| Undo restores | Real Recycle Bin: every file back with identical bytes; a taken place is not overwritten |
+| A volume without a bin is refused | Policy tests for every volume kind; a finishing run on such a volume moves nothing, bytes identical. On this machine, through `\\localhost\C$`: refused by the volume check, and with that check bypassed, refused by the shell callback; the files stayed |
+| Source bytes of kept photos unchanged | Rust test, stand-in and real bin |
+| Existing XMP merged, unknown fields and keywords kept | Byte-level tests: the merged file differs from the original only in the values set |
+| Lightroom reads stars and labels | **Not verified.** Needs Lightroom Classic; see the checklist |
+| Restoring by hand from the Recycle Bin window | **Not verified** by the agent; see the checklist |
+
+Measured against the real bin (300 files of 64 KB, drive C:): 10.6 ms per file into the bin, 17.4 ms per file back. A thousand rejected RAW+JPEG pairs is about 21 s; the page shows no progress while it runs.
+
+Checks: 38 Rust tests (17 before this step) plus one timing test run by hand, 21 Vitest tests (15 before), clippy, rustfmt, production build. The finishing page was walked through in the browser demo on synthetic frames: plan, confirm, result, undo. The demo touches no files.
+
+Not verified, and known limits:
+
+- Everything on the Lightroom side, and the desktop window itself: the agent did not drive either.
+- A volume set to "remove files immediately" and a file larger than the bin. Both are refused by the check before the shell call (read from Explorer's settings in the registry). Whether the shell callback also catches them is not confirmed by any source, and trying it means changing a system setting.
+- Returning a file from the bin leaves the bin's own small record of it (a `$I` file of about 160 bytes) behind. The Recycle Bin window does not list such records and emptying the bin clears them. The tests on this machine left about 330.
+- Paths longer than 260 characters and `subst` drives were not tried. The expected failure is that the file stays and is listed.
+- Copies of merged sidecars stay in the app's data folder (`undo/`) after an undo.
+- The roadmap's other week-1 items were outside this step. Frame-to-frame time is in the next section; checking steps 1–2 in the desktop window is still open.
+
+Checklist for the user (needs the desktop app and Lightroom Classic; use a copy of a shoot on a local disk):
+
+1. `npm run app`, import the copy, reject some frames, keep some, give stars and colours. Include a pair that already has a `.xmp` from Lightroom with Develop edits and keywords, and a JPEG without RAW.
+2. Press `F`. The page should show kept / rejected with the size in GB / unflagged, and the count of JPEG-only photos. Confirm.
+3. In the folder: rejected JPEG, RAW and `.xmp` are gone together; the kept RAW files have a `.xmp`; no JPEG or RAW of a kept photo changed (size and modified time).
+4. In the Recycle Bin window the rejected files are listed; restore one by hand from there and check it returns.
+5. Reopen the page and undo the run: the rest return, new `.xmp` files leave, the edited one reads as before.
+6. Run the finish again, then in Lightroom Classic import the folder through the Files section: stars, colour labels and pick flags should show. If labels show white, switch the label language on the finishing page and repeat. For the pair that had a sidecar, its Develop edits and keywords should still be there.
+7. Point FrameScout at a folder on a USB stick, a card or a network drive: the page should refuse to recycle and say why, and nothing may change there.
+8. Optional: set one drive's Recycle Bin to "Don't move files to the Recycle Bin" and try a test folder there: it should be refused.
+
+## Step 3 reviewed: one way to lose photos and five other faults fixed (2026-11-29)
+
+The step 3 code was reviewed by a second agent that had not written it. It found one path that could delete photos for good and five faults that could leave a run in a wrong or stuck state. All six are fixed, each with a test that failed before the fix.
+
+| Found | What could happen | Now |
+| --- | --- | --- |
+| A run larger than the room left in the Recycle Bin was not checked. Only each single file was compared with the bin's size. | A full bin makes room by deleting its oldest items for good. In a large run those are the first rejects of the run itself, and anything already in the bin. On this machine the bins hold 97 GB (G:), 32 GB (D:) and 20 GB (C:); a few thousand rejected RAW+JPEG pairs are more than that. | The rejects of a run are added up per volume and compared with the bin's size minus what it already holds. If they do not fit, the whole run is refused before anything moves (`bin-full`), on the finishing page, again when the run starts, and again inside the Recycle Bin module. The size is the one set in the bin's properties, or Windows' default for a volume that has none (a tenth of the first 40 GB plus a twentieth of the rest, which matches all three volumes here). |
+| A run went on record only after the shell had finished all of it. | The window closed or the app crashed during a long run: the files were in the bin with nothing on record, no undo was offered, and a re-import dropped the photos' decisions. | The shell gets the run in parts of 64 photos, and each part is on record before the next starts. |
+| Undo took "cannot be reached now" for "gone". | Undo with the shoot's drive unplugged reported every file as gone from the bin and closed the run. After plugging the drive back in, the files were still in its bin but FrameScout could no longer return them. A sidecar that could not be read was skipped without a word. | Files and sidecars on a drive that is not connected, and sidecars that cannot be read, stay on record and are listed; undo can be run again. |
+| An existing sidecar is overwritten in place (nothing else may be written next to a photo), and undo did not recognise one cut off in the middle. | A crash or power cut during the write left half a sidecar. Undo took it for a file another program had changed and left it. | A note in the app's data folder exists exactly while a sidecar is being overwritten. Undo that finds the note restores the sidecar from the copy made before the write. If a failed write cannot put the old bytes back, the sidecar stays on record as damaged instead of being reported as untouched. |
+| A photo's RAW was taken from what the import had stored. | RAW files copied into the folder after the import (a second card): a reject lost its JPEG while its RAW stayed, and a kept photo was counted as JPEG-only and got no sidecar. The same for a second RAW of the same name (a DNG next to a CR3). | A photo is paired with every RAW of its name that is in the folder when the page opens and when the run starts. |
+| The run tried again after every file that would not move. | With every delete blocked (a security tool, read-only permissions), each photo cost its own pass over all the remaining ones, with the page frozen. | After three passes in a row that moved nothing, the rest is left alone and counted as not processed. |
+
+Not verified, and known limits:
+
+- The Recycle Bin was not filled to watch Windows discard items. The refusal does not depend on seeing it: a run that fits never gets there.
+- A crash while the shell is busy with one part still leaves that part off the record: up to 64 photos, whose files are in the bin and can be restored from the Recycle Bin window. Closing that gap means finding a file in the bin by where it came from, which is not built.
+- Two of the new branches have no test that failed first, because they need a failure that cannot be staged from a test: the old bytes of a sidecar not going back after a failed write, and the library refusing to record a part of a run (that part is then brought straight back from the bin).
+- A finishing run that does not fit is all or nothing. There is no finishing in several smaller runs; the way through is to raise the bin's size for that drive (Recycle Bin, Properties, Custom size) or to empty the bin first.
+- Left open from the review, none of them losing data: a photo whose files could not all be brought back after a failed move is reported as left whole; a different file that takes a recycled photo's name shows as rejected; a sidecar another program writes between FrameScout reading and writing it is overwritten (the copy holds the older bytes); a failed reload after a successful run shows an error until the page is reopened; FrameScout cannot clear a star, label or pick it wrote earlier; a DNG gets a sidecar that Lightroom may not read; the test of the shell's own check is skipped without notice where `\\localhost\C$` is not available, and the `IMG_1.CR3.xmp` name forms have no test.
+
+Checks: 49 Rust tests (38 before the review), clippy, rustfmt. One more step for the checklist above:
+
+9. Set the Recycle Bin of a test drive to a small custom size (say 100 MB), reject more than that in a copy of a shoot there, and press `F`: the page should refuse to recycle and say the bin has no room. Nothing may move. Set the size back afterwards.
+
+## Frame-to-frame time: measured and brought inside the target (2026-11-29)
+
+Roadmap week 1 asked for an automated measurement of KPI S3 (95% of flips within 50 ms), which steps 1 and 2 had left unverified. Measuring it showed the target was missed, so the loupe was changed and measured again.
+
+Delivered:
+
+- Flip timing inside the app. A key that moves to another frame in the loupe (arrows, Page, Home, End, or the step forward after `P` / `X`) starts a timer; it stops when the browser reports that frame's preview as drawn (Element Timing, which WebView2 has). The small stand-in shown while a preview is still being made does not stop it, since a photo cannot be judged from that; such a flip is counted as one that showed the stand-in first, and its time runs until the preview. A frame the photographer passed before its preview appeared is counted as overtaken and has no time. The times are a histogram of whole milliseconds, rounded up, kept in the webview's local storage, so they add up over a real cull and survive a restart. Recording never causes a render.
+- The reading is at the foot of the info sheet (`I`): the time 95% of flips were within, the median, the slowest, the share within 50 ms, how many flips showed the small stand-in first, how many were overtaken, and a reset.
+- `npm run measure:flips`: the same reading without a window. It serves the interface with the `.demo/` sample, opens it in headless Edge, presses real keys through the DevTools protocol and reads the app's own log. It exits with an error when the one-flip-every-250-ms run misses the target or any of its flips did not end at a preview.
+- The fix. Previews of the next frames were fetched ahead but not kept: the browser dropped them, and each flip read and decoded its 2560 px preview again (about 26 ms until loaded, 19 ms more until decoded). The loupe now holds the frames around the cursor decoded (the current one, three ahead, one behind, and the last few it left). It also holds previews whose path came from the background cache job, which the old code never fetched ahead at all.
+
+Measured with `npm run measure:flips` on this machine: headless Edge 158 drawing through the RTX 5080 (Direct3D 11), 1920 × 1080, 150 flips per run, previews made from 8,192 × 5,464 R5 Mark II JPEGs.
+
+| One flip every 250 ms | Median | 95% within | Slowest | Within 50 ms |
+| --- | --- | --- | --- | --- |
+| Before (one run of 120 flips) | 50 ms | 77 ms | — | about half |
+| After (four runs) | 19–24 ms | 24–39 ms | 33–49 ms | 100% |
+
+With the arrow key held down (a key every 33 ms), after the change: 140 to 150 of 150 frames were drawn, 95% of them within 24–56 ms, and 0 to 10 were overtaken. Before the change this was not measured in a way that can be compared.
+
+Checks: 49 Rust tests, 49 Vitest tests (21 before: 22 for the timing, 6 for holding frames), clippy, rustfmt, production build. The info sheet was looked at in the browser demo; the pane was in the background there, which slows its drawing, so no times were taken from it.
+
+Not verified, and known limits:
+
+- The desktop window. Headless Edge is the same engine as WebView2, but the window loads previews through Tauri's asset protocol and was not driven. The app's own reading is how to check it: flip through a shoot in the loupe, then press `I`.
+- Previews that do not exist yet. The demo's previews are all made, as they are in the app once the cache for a shoot is full. A flip to a frame whose preview is still being made waits for it and will be slow; how often that happens during a real import is not measured.
+- Other machines. One desktop with a fast graphics card; no laptop or integrated graphics.
+- Windows may hold back the exact draw time of an image loaded through the asset protocol. The app then uses the moment the report arrives, which is later, so the reading can only be too slow, not too fast.
+- Clicking a frame in the filmstrip is not timed; only keys are.
+- Checking steps 1 and 2 in the desktop window, the other half of this roadmap item, is still open. It needs the window; see the checklist below.
+
+Checklist for the user (the desktop app; about ten minutes):
+
+1. `npm run app`, open a shoot whose progress bar has finished, press `E`, and walk through 200 frames with the arrow key at the pace of a real cull. Press `I`: the first line under 翻图响应 should be green and read 50 ms or less.
+2. Reset it (清零), hold the arrow key down for a few seconds, and read it again.
+3. While there, confirm steps 1 and 2 on screen: import by picker and by drag-and-drop, `P` / `X` / `U`, stars, colours, `Ctrl+Z`, the filter bar, `S` to stack bursts, `C` to compare.
+
+Next: step 4 — card detection, copy with verification, browse while copying.

@@ -6,7 +6,7 @@ The v1 code is preserved under the git tag `legacy-v1`. `reference/` keeps its f
 
 ## Layout
 
-- `crates/core`: all logic (scanning, RAW pairing, EXIF, derived images, SQLite library). Must be testable without Tauri.
+- `crates/core`: all logic (scanning, RAW pairing, EXIF, derived images, SQLite library, finishing: Recycle Bin and XMP sidecars). Must be testable without Tauri.
 - `src-tauri`: thin Tauri 2 commands and background jobs over `framescout-core`.
 - `src`: React + TypeScript interface. Interface copy lives in `src/strings.ts` (Chinese first).
 
@@ -22,4 +22,4 @@ The v1 code is preserved under the git tag `legacy-v1`. `reference/` keeps its f
 
 ## Checks before reporting a step done
 
-`npm run check` (TypeScript, Vitest, `cargo test --workspace`), `cargo clippy --workspace --all-targets` with no warnings, `cargo fmt --all -- --check`, and the step's acceptance criteria from the plan. Speed claims are measured with `cargo run --release -p framescout-core --example bench_import -- <folder>`.
+`npm run check` (TypeScript, Vitest, `cargo test --workspace`), `cargo clippy --workspace --all-targets` with no warnings, `cargo fmt --all -- --check`, and the step's acceptance criteria from the plan. Speed claims are measured with `cargo run --release -p framescout-core --example bench_import -- <folder>` (import and previews) and `npm run measure:flips` (frame-to-frame time in the loupe; needs `.demo/`).

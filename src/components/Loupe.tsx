@@ -2,6 +2,7 @@ import { useEffect, useRef } from "react";
 import { fileUrl } from "../api";
 import { formatAperture, formatClock, formatFocal, formatShutter, frameNumber, rawExtension } from "../lib/format";
 import type { VisibleItem } from "../lib/filters";
+import { flipMark } from "../lib/timing";
 import { t } from "../strings";
 import { markClasses, MarkSummary, Strike } from "./MarkGlyphs";
 
@@ -37,6 +38,9 @@ export function Loupe({ items, total, cursor, previewPath, zoomed, isReady, onSe
 
   if (!item) return null;
   const { photo } = item;
+  // `elementtiming` makes the browser report when each image is first drawn;
+  // flip times are measured from that. React's types do not know the attribute.
+  const timed = (standin: boolean) => ({ elementtiming: flipMark(photo.id, standin) });
   const thumbUrl = isReady(photo.id) ? fileUrl(photo.thumbPath) : undefined;
   const start = Math.max(0, cursor - STRIP_RADIUS);
   const end = Math.min(items.length, cursor + STRIP_RADIUS + 1);
@@ -48,9 +52,23 @@ export function Loupe({ items, total, cursor, previewPath, zoomed, isReady, onSe
     <div className="loupe">
       <div className={zoomed ? "loupe-stage is-zoomed" : "loupe-stage"} ref={stage} onDoubleClick={onToggleZoom}>
         {previewPath ? (
-          <img key={photo.id} className="loupe-image" src={fileUrl(previewPath)} alt={photo.fileName} draggable={false} />
+          <img
+            key={photo.id}
+            className="loupe-image"
+            src={fileUrl(previewPath)}
+            alt={photo.fileName}
+            draggable={false}
+            {...timed(false)}
+          />
         ) : thumbUrl ? (
-          <img key={`${photo.id}-t`} className="loupe-image is-standin" src={thumbUrl} alt={photo.fileName} draggable={false} />
+          <img
+            key={`${photo.id}-t`}
+            className="loupe-image is-standin"
+            src={thumbUrl}
+            alt={photo.fileName}
+            draggable={false}
+            {...timed(true)}
+          />
         ) : null}
 
         {!zoomed && (

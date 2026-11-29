@@ -10,7 +10,8 @@
     "tauri": "tauri",
     "app": "tauri dev",
     "test": "vitest run",
-    "check": "tsc --noEmit && vitest run && cargo test --workspace"
+    "check": "tsc --noEmit && vitest run && cargo test --workspace",
+    "measure:flips": "node scripts/measure-flips.mjs"
   },
   "dependencies": {
     "@fontsource-variable/fraunces": "^5.3.0",

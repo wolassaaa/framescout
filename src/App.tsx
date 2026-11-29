@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, fileUrl, inDemo, inDesktopApp, type CacheProgress, type OpenedShoot, type Photo, type Shoot } from "./api";
 import { Compare, compareWindow } from "./components/Compare";
 import { FilterBar } from "./components/FilterBar";
+import { Finish } from "./components/Finish";
 import { Grid, type PointerIntent } from "./components/Grid";
 import { Inspector } from "./components/Inspector";
 import { Library } from "./components/Library";
@@ -22,12 +23,40 @@ import {
   type Marks
 } from "./lib/marks";
 import { moveCursor, type NavKey, type View } from "./lib/navigation";
+import { emptyFlipLog, flipTracker, parseFlipLog, parseFlipMark, summarize, type FlipLog, type FlipTracker } from "./lib/timing";
+import { warmFrames, type WarmFrames } from "./lib/warm";
 import { t } from "./strings";
 
 const NAV_KEYS = new Set<string>(["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"]);
 const PREFETCH_AHEAD = 3;
+/** Decoded previews kept after the cursor has moved on, so a step back is instant too. */
+const WARM_FRAMES = 8;
 const COLOR_KEYS: Record<string, ColorLabel> = { "6": "red", "7": "yellow", "8": "green", "9": "blue" };
 const NOTICE_MS = 1800;
+const FLIPS_KEY = "framescout-flip-timings";
+
+/** Flip times add up across sessions until they are reset from the inspector. */
+function storedFlips(): FlipLog {
+  try {
+    return parseFlipLog(localStorage.getItem(FLIPS_KEY));
+  } catch {
+    return emptyFlipLog();
+  }
+}
+
+/** Element Timing entry: when an image marked with `elementtiming` was first drawn. */
+interface ElementPaint extends PerformanceEntry {
+  identifier: string;
+  renderTime: number;
+}
+
+function storeFlips(log: FlipLog) {
+  try {
+    localStorage.setItem(FLIPS_KEY, JSON.stringify(log));
+  } catch {
+    // Storage may be unavailable; the times still hold for this session.
+  }
+}
 
 interface CompareState {
   ids: string[];
@@ -56,8 +85,18 @@ export function App() {
   const [filters, setFilters] = useState<Filters>(defaultFilters);
   const [autoAdvance, setAutoAdvance] = useState(true);
   const [compare, setCompare] = useState<CompareState | null>(null);
+  const [finishing, setFinishing] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const history = useRef(emptyHistory());
+  // Flip timing lives outside React state: measuring must not cause a render.
+  const flips = useRef<FlipLog | null>(null);
+  flips.current ??= storedFlips();
+  const flipTimer = useRef<FlipTracker | null>(null);
+  flipTimer.current ??= flipTracker(() => (flips.current ??= emptyFlipLog()));
+  const keyAt = useRef(0);
+  const [, redraw] = useState(0);
+  /** Settles when every mark made so far has been stored. */
+  const storing = useRef<Promise<unknown>>(Promise.resolve());
   const lastIndex = useRef(0);
   const [view, setView] = useState<View>("grid");
   const [zoomed, setZoomed] = useState(false);
@@ -126,6 +165,7 @@ export function App() {
       setAnchorId(null);
       setFilters(defaultFilters);
       setCompare(null);
+      setFinishing(false);
       history.current = emptyHistory();
       setView("grid");
       setZoomed(false);
@@ -170,6 +210,7 @@ export function App() {
   const backToLibrary = useCallback(() => {
     setCurrent(null);
     setCompare(null);
+    setFinishing(false);
     setShowInfo(false);
     refreshShoots();
   }, [refreshShoots]);
@@ -240,7 +281,6 @@ export function App() {
         .ensurePreview(id)
         .then((path) => {
           if (cancelled) return;
-          if (order > 0) new Image().src = fileUrl(path);
           setPreviews((previous) => (previous.has(id) ? previous : new Map(previous).set(id, path)));
         })
         .catch((reason) => order === 0 && setError(String(reason)));
@@ -250,6 +290,19 @@ export function App() {
     };
     // `previews` is read, not watched: re-running on every cache event would refetch.
   }, [wantedKey]);
+
+  // Hold those previews decoded as soon as their files exist, whichever way the
+  // path arrived (asked for above, or reported by the background cache job).
+  const warm = useRef<WarmFrames | null>(null);
+  useEffect(() => {
+    warm.current ??= warmFrames(WARM_FRAMES);
+    warm.current.hold(
+      wanted.flatMap((id) => {
+        const path = previews.get(id);
+        return path ? [fileUrl(path)] : [];
+      })
+    );
+  }, [wantedKey, previews]);
 
   const onLayout = useCallback((columns: number, pageRows: number) => {
     gridShape.current = { columns, pageRows };
@@ -264,14 +317,33 @@ export function App() {
   const store = useCallback(
     (entries: Array<[string, Marks]>, rollback: Array<[string, Marks]>, onFail?: () => void) => {
       applyLocal(new Map(entries));
-      api.applyMarks(entries.map(([photoId, marks]) => ({ photoId, ...marks }))).catch((reason) => {
+      const stored = api.applyMarks(entries.map(([photoId, marks]) => ({ photoId, ...marks }))).catch((reason) => {
         applyLocal(new Map(rollback));
         onFail?.();
         setError(String(reason));
       });
+      storing.current = Promise.all([storing.current, stored]);
     },
     [applyLocal]
   );
+
+  const marksStored = useCallback(() => storing.current, []);
+
+  // After finishing or undoing it: the same shoot with the photos it has now.
+  // Filters and the view stay; the marks' undo history starts over.
+  const reload = useCallback(async () => {
+    if (!current) return;
+    const opened = await api.openShoot(current.shoot.id);
+    setCurrent(opened);
+    setSelection(new Set());
+    setAnchorId(null);
+    setCompare(null);
+    history.current = emptyHistory();
+    setReadyThumbs(
+      (previous) => new Set([...previous, ...opened.photos.filter((item) => item.thumbReady).map((item) => item.id)])
+    );
+    refreshShoots();
+  }, [current, refreshShoots]);
 
   const commit = useCallback(
     (changes: MarkChange[]) => {
@@ -310,6 +382,43 @@ export function App() {
     [store, flash, photoById, compare]
   );
 
+  // A key in the loupe that moves to another frame starts a timed flip. It ends
+  // when the browser reports that frame's image as drawn.
+  const armFlip = useCallback(
+    (id: string | undefined) => {
+      if (compare || view !== "loupe" || !id || id === photo?.id) return;
+      flipTimer.current?.arm(id, keyAt.current);
+    },
+    [compare, view, photo?.id]
+  );
+
+  useEffect(() => {
+    if (!window.PerformanceObserver?.supportedEntryTypes.includes("element")) return;
+    const observer = new PerformanceObserver((list) => {
+      let timed = false;
+      for (const entry of list.getEntries() as ElementPaint[]) {
+        const mark = parseFlipMark(entry.identifier);
+        // The browser withholds the draw time of some images; now is then the closest later moment.
+        if (mark && flipTimer.current?.drawn(mark.photoId, entry.renderTime || performance.now(), mark.standin)) timed = true;
+      }
+      // Stored when a flip ends; anything counted in between goes along then.
+      if (timed && flips.current) storeFlips(flips.current);
+    });
+    observer.observe({ type: "element" });
+    return () => observer.disconnect();
+  }, []);
+
+  useEffect(() => {
+    if (compare || view !== "loupe") flipTimer.current?.drop();
+  }, [compare, view]);
+
+  const resetFlips = useCallback(() => {
+    flips.current = emptyFlipLog();
+    flipTimer.current?.drop();
+    storeFlips(flips.current);
+    redraw((value) => value + 1);
+  }, []);
+
   const mark = useCallback(
     (edit: MarkEdit) => {
       let targets: Photo[];
@@ -323,10 +432,13 @@ export function App() {
         setCompare((value) => value && { ...value, focus: Math.min(value.ids.length - 1, value.focus + 1) });
       } else {
         const next = items[cursor + 1];
-        if (next) setCursorId(next.photo.id);
+        if (next) {
+          armFlip(next.photo.id);
+          setCursorId(next.photo.id);
+        }
       }
     },
-    [compare, photo, selection, photos, commit, flash, autoAdvance, items, cursor]
+    [compare, photo, selection, photos, commit, flash, autoAdvance, items, cursor, armFlip]
   );
 
   const select = useCallback(
@@ -389,11 +501,14 @@ export function App() {
 
   const onKey = (event: KeyboardEvent) => {
     if (event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement || event.altKey) return;
+    // The finishing page has its own keys; nothing behind it reacts.
+    if (finishing) return;
     if (!current) {
       if (!event.ctrlKey && !event.metaKey && event.key.toLowerCase() === "o") void chooseFolder();
       return;
     }
     const key = event.key.toLowerCase();
+    keyAt.current = event.timeStamp;
     if (event.ctrlKey || event.metaKey) {
       if (key === "z" && !event.shiftKey) step("undo");
       else if ((key === "z" && event.shiftKey) || key === "y") step("redo");
@@ -415,7 +530,9 @@ export function App() {
         return;
       }
       const { columns, pageRows } = gridShape.current;
-      setCursor(moveCursor(cursor, event.key as NavKey, items.length, view, columns, pageRows));
+      const next = moveCursor(cursor, event.key as NavKey, items.length, view, columns, pageRows);
+      armFlip(items[next]?.photo.id);
+      setCursor(next);
       return;
     }
     if (/^[0-5]$/.test(key)) mark({ kind: "rating", rating: Number(key) });
@@ -457,6 +574,9 @@ export function App() {
           break;
         case "i":
           setShowInfo((value) => !value);
+          break;
+        case "f":
+          setFinishing(true);
           break;
         case "?":
         case "/":
@@ -573,6 +693,9 @@ export function App() {
                   {t.compare.title}
                 </button>
               </div>
+              <button className="ghost-button" onClick={() => setFinishing(true)}>
+                {t.finish.open}
+              </button>
             </div>
             {status && (
               <div className="progress" title={status.label}>
@@ -649,7 +772,14 @@ export function App() {
                 onToggleZoom={() => setZoomed((value) => !value)}
               />
             )}
-            {showInfo && <Inspector photo={photo} onClose={() => setShowInfo(false)} />}
+            {showInfo && (
+              <Inspector
+                photo={photo}
+                flips={flips.current && summarize(flips.current)}
+                onResetFlips={resetFlips}
+                onClose={() => setShowInfo(false)}
+              />
+            )}
             {notice && (
               <div className="notice" role="status" key={notice}>
                 {notice}
@@ -667,6 +797,7 @@ export function App() {
               <Key caps={["Ctrl", "Z"]} label={t.keys.undo} />
               <Key caps={["C"]} label={t.keys.compare} />
               <Key caps={["S"]} label={t.keys.stack} />
+              <Key caps={["F"]} label={t.keys.finish} />
               <span className="key-rule" aria-hidden />
               <Key caps={["←", "→"]} label={t.keys.browse} />
               <Key caps={["G"]} label={t.keys.grid} />
@@ -678,6 +809,10 @@ export function App() {
             </footer>
           )}
         </div>
+      )}
+
+      {current && finishing && (
+        <Finish shootId={current.shoot.id} settled={marksStored} onChanged={reload} onClose={() => setFinishing(false)} />
       )}
     </div>
   );

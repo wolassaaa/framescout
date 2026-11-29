@@ -32,6 +32,22 @@ export const t = {
     size: "文件大小",
     folder: "位置"
   },
+  flips: {
+    title: "翻图响应",
+    none: "在单张视图里用方向键翻几张，这里会显示从按键到新照片出现的时间。",
+    p95: (ms: number) => `95% 在 ${ms.toLocaleString()} ms 内`,
+    spread: (median: number, slowest: number) => `中位 ${median.toLocaleString()} ms · 最慢 ${slowest.toLocaleString()} ms`,
+    share: (shown: number, within: number, target: number) =>
+      `共 ${shown.toLocaleString()} 次，${(Math.floor(within * 1000) / 10).toLocaleString()}% 不超过 ${target} ms`,
+    asides: (standins: number, overtaken: number) =>
+      [
+        standins > 0 && `${standins.toLocaleString()} 次先显示了小图`,
+        overtaken > 0 && `${overtaken.toLocaleString()} 次还没显示就翻到了下一张`
+      ]
+        .filter(Boolean)
+        .join("，"),
+    reset: "清零"
+  },
   keys: {
     browse: "翻看",
     grid: "印样",
@@ -47,7 +63,8 @@ export const t = {
     colors: "色标",
     compare: "比较",
     stack: "叠放连拍",
-    undo: "撤销"
+    undo: "撤销",
+    finish: "收尾"
   },
   marks: {
     kept: "保留",
@@ -85,6 +102,87 @@ export const t = {
     position: (index: number, total: number) => `${index} / ${total}`,
     burst: (size: number) => `连拍 ${size} 张`,
     selected: (size: number) => `选中 ${size} 张`
+  },
+  finish: {
+    open: "收尾",
+    title: "收尾",
+    loading: "正在清点…",
+    kept: "保留",
+    rejected: "淘汰",
+    unflagged: "未标",
+    size: (size: string) => `共 ${size}`,
+    recycle: (photos: number) => `把淘汰的 ${photos.toLocaleString()} 张移入回收站`,
+    recycleDetail: (files: number) =>
+      `JPEG、RAW 和 XMP 一起移动，共 ${files.toLocaleString()} 个文件。不会永久删除：执行后可以撤销，也可以在回收站里还原。`,
+    recycleNone: "没有标为淘汰的照片。",
+    missing: (count: number) => `${count.toLocaleString()} 张淘汰的照片已不在文件夹里，会跳过。`,
+    sidecars: (photos: number) => `给 ${photos.toLocaleString()} 张写入 XMP（星级、色标、保留标记）`,
+    sidecarsMerge: (existing: number) =>
+      `其中 ${existing.toLocaleString()} 张已有 XMP：只改这三项，关键词、修图设置和其他内容原样保留。`,
+    sidecarsNew: "在 RAW 旁新建 .xmp 文件。JPEG 和 RAW 本身不改。",
+    sidecarsNone: "没有需要写入的星级、色标或保留标记。",
+    jpegOnly: (count: number) =>
+      `${count.toLocaleString()} 张只有 JPEG、没有 RAW：Lightroom 不读取 JPEG 旁的 XMP，所以不写入，标记只留在 FrameScout 里。`,
+    labelNames: "色标名称",
+    labelChinese: "红色 / 黄色 / 绿色",
+    labelEnglish: "Red / Yellow / Green",
+    labelHint: "要和 Lightroom 当前色标集里的名称一致，颜色才会显示。",
+    refused: {
+      "removable-media": "这些照片在存储卡或可移动盘上。FrameScout 不改动卡上的文件，请先把照片复制到电脑硬盘再收尾。",
+      network: "这些照片在网络盘上，网络盘没有回收站。为了不变成永久删除，这一项已停用。",
+      "no-recycle-bin": "这些照片所在的盘没有回收站。为了不变成永久删除，这一项已停用。",
+      "bin-disabled": "这个盘的回收站设成了“不将文件移到回收站，立即删除”。请先在回收站属性里改回来，再回到这里。",
+      "too-large": "有文件超过了这个盘回收站的容量上限。请在回收站属性里调大容量，再回到这里。",
+      "bin-full":
+        "淘汰的照片加起来超过了这个盘回收站剩下的空间。回收站放满时，Windows 会把最早放进去的文件永久删除，所以这一项已停用。请在回收站属性里调大容量，或者先清空回收站，再回到这里。",
+      unsupported: "只有 Windows 上才能移入回收站。"
+    } as Record<string, string>,
+    confirm: "确认执行",
+    cancel: "取消",
+    close: "完成",
+    nothing: "现在没有可以执行的操作。",
+    running: "正在执行，请稍候…",
+    undoing: "正在撤销…",
+    last: (photos: number, sidecars: number) =>
+      `上次收尾：${photos.toLocaleString()} 张在回收站，写入了 ${sidecars.toLocaleString()} 个 XMP`,
+    undoLast: "撤销上次收尾",
+    doneTitle: "已完成",
+    recycled: (photos: number, files: number, size: string) =>
+      `已移入回收站 ${photos.toLocaleString()} 张（${files.toLocaleString()} 个文件，${size}）`,
+    written: (created: number, merged: number) =>
+      `已写入 XMP：新建 ${created.toLocaleString()} 个，合并 ${merged.toLocaleString()} 个`,
+    unchanged: (count: number) => `${count.toLocaleString()} 个 XMP 内容已经一致，没有改动`,
+    nothingDone: "没有文件被改动。",
+    skipped: (count: number) => `${count.toLocaleString()} 张淘汰的照片没有处理，仍在原处。`,
+    failedPhotos: (count: number) => `${count.toLocaleString()} 张没能移入回收站，整张保持原样：`,
+    failedSidecars: (count: number) => `${count.toLocaleString()} 个 XMP 没有写入，原文件未改动：`,
+    lost: (count: number) => `有 ${count.toLocaleString()} 个文件既不在原位置、也没有回收站记录，请立刻检查：`,
+    undo: "撤销这次收尾",
+    undoneTitle: "已撤销",
+    restored: (photos: number, files: number) =>
+      `已从回收站还原 ${photos.toLocaleString()} 张（${files.toLocaleString()} 个文件）`,
+    reverted: (count: number) => `已恢复 ${count.toLocaleString()} 个 XMP`,
+    notRestored: (count: number) => `${count.toLocaleString()} 个文件没有还原：`,
+    sidecarsKept: (count: number) => `${count.toLocaleString()} 个 XMP 保持不动：`,
+    undoIncomplete: "处理完上面的问题后，可以再撤销一次，把剩下的部分还原。",
+    retryUndo: "再撤销一次",
+    more: (count: number) => `……还有 ${count.toLocaleString()} 项`,
+    reasons: {
+      missing: "已不在文件夹里",
+      occupied: "原位置已有同名文件，仍留在回收站",
+      gone: "已不在回收站（可能被清空了）",
+      changed: "写入后被其他程序改过，保持不动",
+      unreachable: "所在的盘现在没有连接，接上后再撤销一次",
+      unreadable: "现在读不了（可能被其他程序占用），稍后再撤销一次",
+      damaged: "写入被打断，文件可能不完整；撤销这次收尾可以把它恢复原样",
+      encoding: "不是 UTF-8 文本",
+      malformed: "不是有效的 XML",
+      "not-xmp": "不含 XMP 数据",
+      unsupported: "结构特殊，无法安全合并",
+      "no-recycle-bin": "所在的盘没有回收站，留在原处",
+      "not-moved": "没能移入回收站，留在原处"
+    } as Record<string, string>,
+    failed: "收尾没有完成"
   },
   stackOf: (count: number) => `${count} 张连拍`,
   error: "出错了",

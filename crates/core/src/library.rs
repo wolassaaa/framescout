@@ -55,6 +55,40 @@ ALTER TABLE photos ADD COLUMN rating INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE photos ADD COLUMN color TEXT;
 ALTER TABLE photos ADD COLUMN marked_at INTEGER;
 "#,
+    // Finishing a shoot. A photo whose files are in the Recycle Bin keeps its
+    // row (and its decisions) and is hidden until it is restored. Each batch
+    // records what it moved and what it wrote, so it can be taken back.
+    r#"
+ALTER TABLE photos ADD COLUMN recycled_batch TEXT;
+CREATE TABLE finish_batches (
+    id            TEXT PRIMARY KEY,
+    shoot_id      TEXT NOT NULL REFERENCES shoots(id) ON DELETE CASCADE,
+    created_at    INTEGER NOT NULL,
+    undone_at     INTEGER
+);
+CREATE TABLE finish_files (
+    batch_id      TEXT NOT NULL REFERENCES finish_batches(id) ON DELETE CASCADE,
+    photo_id      TEXT NOT NULL,
+    original_path TEXT NOT NULL,
+    bin_path      TEXT NOT NULL,
+    size          INTEGER NOT NULL,
+    -- 0 in the bin, 1 back in place, 2 no longer in the bin
+    state         INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX finish_files_by_batch ON finish_files(batch_id);
+CREATE TABLE finish_sidecars (
+    batch_id      TEXT NOT NULL REFERENCES finish_batches(id) ON DELETE CASCADE,
+    photo_id      TEXT NOT NULL,
+    path          TEXT NOT NULL,
+    -- copy of the sidecar as it was; NULL when FrameScout created it
+    backup_path   TEXT,
+    -- hash of the bytes FrameScout wrote
+    written       TEXT NOT NULL,
+    -- 0 as written, 1 taken back, 2 changed by another program since
+    state         INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX finish_sidecars_by_batch ON finish_sidecars(batch_id);
+"#,
 ];
 
 /// Colour labels, matching Lightroom's names so they can be written to XMP.
@@ -113,6 +147,7 @@ pub struct Photo {
 
 pub struct Library {
     db: Mutex<Connection>,
+    data_dir: PathBuf,
     cache_dir: PathBuf,
 }
 
@@ -126,11 +161,17 @@ impl Library {
         migrate(&mut connection)?;
         Ok(Self {
             db: Mutex::new(connection),
+            data_dir: data_dir.to_path_buf(),
             cache_dir: data_dir.join("cache"),
         })
     }
 
-    fn db(&self) -> std::sync::MutexGuard<'_, Connection> {
+    /// Where the library keeps its own files. Never a photo folder.
+    pub(crate) fn data_dir(&self) -> &Path {
+        &self.data_dir
+    }
+
+    pub(crate) fn db(&self) -> std::sync::MutexGuard<'_, Connection> {
         // A panic while holding the lock leaves SQLite itself consistent.
         self.db
             .lock()
@@ -173,10 +214,11 @@ impl Library {
         )?;
         {
             // Photos removed from the folder since the last import drop out;
-            // everything else keeps its decisions.
+            // everything else keeps its decisions. Photos FrameScout moved to
+            // the Recycle Bin stay on record so that undo brings them back whole.
             let present: HashSet<&str> = records.iter().map(|record| record.0.as_str()).collect();
             let existing: Vec<String> = tx
-                .prepare("SELECT id FROM photos WHERE shoot_id = ?1")?
+                .prepare("SELECT id FROM photos WHERE shoot_id = ?1 AND recycled_batch IS NULL")?
                 .query_map(params![shoot_id], |row| row.get(0))?
                 .collect::<rusqlite::Result<_>>()?;
             let mut delete = tx.prepare("DELETE FROM photos WHERE id = ?1")?;
@@ -198,7 +240,7 @@ impl Library {
                     lens = excluded.lens, focal_length = excluded.focal_length,
                     exposure_time = excluded.exposure_time, aperture = excluded.aperture,
                     iso = excluded.iso, width = excluded.width, height = excluded.height,
-                    orientation = excluded.orientation",
+                    orientation = excluded.orientation, recycled_batch = NULL",
             )?;
             for (id, photo, size, modified, meta) in &records {
                 let derive_key = hash_hex(&format!("{id}:{size}:{modified}"));
@@ -248,7 +290,7 @@ impl Library {
     fn cover(&self, db: &Connection, shoot_id: &str) -> Result<Option<String>> {
         let key: Option<String> = db
             .query_row(
-                "SELECT derive_key FROM photos WHERE shoot_id = ?1
+                "SELECT derive_key FROM photos WHERE shoot_id = ?1 AND recycled_batch IS NULL
                  ORDER BY captured_at IS NULL, captured_at, jpeg_path LIMIT 1",
                 params![shoot_id],
                 |row| row.get(0),
@@ -285,7 +327,7 @@ impl Library {
             "SELECT id, shoot_id, jpeg_path, raw_path, file_size, derive_key, captured_at, camera, lens,
                     focal_length, exposure_time, aperture, iso, width, height, orientation,
                     flag, rating, color
-             FROM photos WHERE shoot_id = ?1
+             FROM photos WHERE shoot_id = ?1 AND recycled_batch IS NULL
              ORDER BY captured_at IS NULL, captured_at, jpeg_path",
         )?;
         let rows = statement.query_map(params![shoot_id], |row| {
@@ -435,7 +477,7 @@ impl Library {
 
 const SHOOT_SELECT: &str = "SELECT s.id, s.root, s.name, s.imported_at, s.raw_only,
         COUNT(p.id), COUNT(p.raw_path), MIN(p.captured_at), MAX(p.captured_at)
-    FROM shoots s LEFT JOIN photos p ON p.shoot_id = s.id";
+    FROM shoots s LEFT JOIN photos p ON p.shoot_id = s.id AND p.recycled_batch IS NULL";
 
 fn shoot_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Shoot> {
     Ok(Shoot {
@@ -485,7 +527,7 @@ fn shoot_name(root: &Path) -> Option<String> {
     }
 }
 
-fn hash_hex(value: &str) -> String {
+pub(crate) fn hash_hex(value: &str) -> String {
     blake3::hash(value.as_bytes()).to_hex()[..32].to_string()
 }
 
@@ -499,7 +541,7 @@ fn path_key(path: &Path) -> String {
     }
 }
 
-fn unix_now() -> i64 {
+pub(crate) fn unix_now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |duration| duration.as_secs() as i64)

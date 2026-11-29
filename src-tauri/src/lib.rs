@@ -5,7 +5,10 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use framescout_core::{DerivedKind, Library, MarkUpdate, Photo, Shoot};
+use framescout_core::{
+    DerivedKind, FinishOptions, FinishPlan, FinishReport, FinishSummary, Library, MarkUpdate,
+    Photo, Shoot, SystemBin, UndoReport,
+};
 use rayon::prelude::*;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -101,6 +104,55 @@ fn apply_marks(state: State<'_, AppState>, updates: Vec<MarkUpdate>) -> CommandR
     state.library.apply_marks(&updates).map_err(to_message)
 }
 
+/// Runs library work that touches many files off the interface thread.
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> anyhow::Result<T> + Send + 'static,
+) -> CommandResult<T> {
+    tauri::async_runtime::spawn_blocking(work)
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(to_message)
+}
+
+/// What finishing the shoot would do. Changes nothing.
+#[tauri::command]
+async fn finish_plan(state: State<'_, AppState>, shoot_id: String) -> CommandResult<FinishPlan> {
+    let library = state.library.clone();
+    blocking(move || library.finish_plan(&shoot_id, &SystemBin)).await
+}
+
+/// Moves rejects to the Recycle Bin and writes sidecars, as the options say.
+/// The interface calls this only after the user has confirmed the plan.
+#[tauri::command]
+async fn finish_shoot(
+    state: State<'_, AppState>,
+    shoot_id: String,
+    options: FinishOptions,
+) -> CommandResult<FinishReport> {
+    // Stop filling the cache for photos that are about to leave.
+    state.job_generation.fetch_add(1, Ordering::SeqCst);
+    let library = state.library.clone();
+    blocking(move || library.finish(&shoot_id, &options, &SystemBin)).await
+}
+
+/// The latest finishing run of the shoot that can still be taken back.
+#[tauri::command]
+async fn last_finish(
+    state: State<'_, AppState>,
+    shoot_id: String,
+) -> CommandResult<Option<FinishSummary>> {
+    let library = state.library.clone();
+    blocking(move || library.last_finish(&shoot_id)).await
+}
+
+/// Takes a finishing run back: files return from the Recycle Bin, sidecars
+/// return to what they were.
+#[tauri::command]
+async fn undo_finish(state: State<'_, AppState>, batch_id: String) -> CommandResult<UndoReport> {
+    let library = state.library.clone();
+    blocking(move || library.undo_finish(&batch_id, &SystemBin)).await
+}
+
 fn open(app: &AppHandle, state: &State<'_, AppState>, shoot: Shoot) -> CommandResult<OpenedShoot> {
     let photos = state.library.photos(&shoot.id).map_err(to_message)?;
     start_cache_job(app.clone(), state, &shoot.id, &photos);
@@ -191,7 +243,11 @@ pub fn run() {
             import_folder,
             open_shoot,
             ensure_preview,
-            apply_marks
+            apply_marks,
+            finish_plan,
+            finish_shoot,
+            last_finish,
+            undo_finish
         ])
         .run(tauri::generate_context!())
         .expect("error while running FrameScout");

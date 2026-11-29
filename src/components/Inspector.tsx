@@ -1,14 +1,18 @@
 import type { Photo } from "../api";
 import { formatAperture, formatBytes, formatCaptured, formatFocal, formatShutter, rawExtension } from "../lib/format";
+import { TARGET_MS, type FlipSummary } from "../lib/timing";
 import { t } from "../strings";
 
 interface InspectorProps {
   photo: Photo | undefined;
+  /** Measured flip times in the loupe; null before the first flip. */
+  flips: FlipSummary | null;
+  onResetFlips: () => void;
   onClose: () => void;
 }
 
 /** A sheet that slides over the right edge; toggled with I. */
-export function Inspector({ photo, onClose }: InspectorProps) {
+export function Inspector({ photo, flips, onResetFlips, onClose }: InspectorProps) {
   if (!photo) return null;
   const exposure = [formatShutter(photo.exposureTime), formatAperture(photo.aperture), photo.iso ? `ISO ${photo.iso}` : null]
     .filter(Boolean)
@@ -49,6 +53,30 @@ export function Inspector({ photo, onClose }: InspectorProps) {
             </div>
           ))}
       </dl>
+      <section className="flips" aria-label={t.flips.title}>
+        <header>
+          <span>{t.flips.title}</span>
+          {flips && (
+            <button className="text-button" onClick={onResetFlips}>
+              {t.flips.reset}
+            </button>
+          )}
+        </header>
+        {flips && flips.shown > 0 ? (
+          <>
+            <p className={flips.p95 <= TARGET_MS ? "flips-figure mono is-met" : "flips-figure mono is-missed"}>
+              {t.flips.p95(flips.p95)}
+            </p>
+            <p className="mono faint">{t.flips.spread(flips.median, flips.slowest)}</p>
+            <p className="faint">{t.flips.share(flips.shown, flips.withinTarget, TARGET_MS)}</p>
+          </>
+        ) : (
+          <p className="faint">{t.flips.none}</p>
+        )}
+        {flips && flips.standins + flips.overtaken > 0 && (
+          <p className="faint">{t.flips.asides(flips.standins, flips.overtaken)}</p>
+        )}
+      </section>
     </aside>
   );
 }

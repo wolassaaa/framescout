@@ -1,6 +1,7 @@
 import { convertFileSrc, invoke, isTauri } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { assignBursts } from "./lib/bursts";
+import { demoPlan } from "./lib/finish";
 
 export interface Shoot {
   id: string;
@@ -56,6 +57,89 @@ export interface MarkUpdate {
   color: string | null;
 }
 
+/** Why FrameScout will not touch the files on a volume. */
+export type Refusal =
+  | "removable-media"
+  | "network"
+  | "no-recycle-bin"
+  | "bin-disabled"
+  | "too-large"
+  | "bin-full"
+  | "unsupported";
+
+/** What finishing a shoot would do; nothing has happened yet. */
+export interface FinishPlan {
+  kept: number;
+  rejected: number;
+  unflagged: number;
+  /** Files of the rejected photos (JPEG, RAW, sidecars) and their total size. */
+  recycleFiles: number;
+  recycleBytes: number;
+  recycleRefused: Refusal | null;
+  /** Rejected photos whose JPEG is no longer in the folder. */
+  missing: number;
+  /** Photos whose marks would go into a sidecar, and how many of those sidecars exist already. */
+  sidecars: number;
+  sidecarsExisting: number;
+  /** Marked photos without a RAW: Lightroom does not read a sidecar for a JPEG. */
+  jpegOnly: number;
+  writeRefused: Refusal | null;
+}
+
+/** The language of the colour label names written to XMP; it must match Lightroom's label set. */
+export type LabelNames = "chinese" | "english";
+
+export interface FinishOptions {
+  recycle: boolean;
+  writeSidecars: boolean;
+  labelNames: LabelNames;
+}
+
+/** A file left as it was: a short code the interface has words for, or the system's own message. */
+export interface Problem {
+  fileName: string;
+  reason: string;
+}
+
+export interface FinishReport {
+  /** Hand this to `undoFinish`; null when nothing changed. */
+  batchId: string | null;
+  recycledPhotos: number;
+  recycledFiles: number;
+  recycledBytes: number;
+  recycleRefused: Refusal | null;
+  recycleFailed: Problem[];
+  recycleSkipped: number;
+  /** Files neither in place nor known to be in the bin. Expected to be empty. */
+  lost: string[];
+  sidecarsCreated: number;
+  sidecarsMerged: number;
+  sidecarsUnchanged: number;
+  sidecarFailed: Problem[];
+  jpegOnly: number;
+  writeRefused: Refusal | null;
+}
+
+/** The latest finishing run that can still be taken back. */
+export interface FinishSummary {
+  batchId: string;
+  createdAt: number;
+  recycledPhotos: number;
+  recycledFiles: number;
+  recycledBytes: number;
+  sidecars: number;
+}
+
+export interface UndoReport {
+  restoredPhotos: number;
+  restoredFiles: number;
+  notRestored: Problem[];
+  sidecarsReverted: number;
+  sidecarsKept: Problem[];
+  /** Everything that could be taken back has been. */
+  complete: boolean;
+}
+
 export interface DerivedEvent {
   photoId: string;
   kind: "thumb" | "preview";
@@ -74,6 +158,10 @@ interface Backend {
   openShoot(shootId: string): Promise<OpenedShoot>;
   ensurePreview(photoId: string): Promise<string>;
   applyMarks(updates: MarkUpdate[]): Promise<void>;
+  finishPlan(shootId: string): Promise<FinishPlan>;
+  finish(shootId: string, options: FinishOptions): Promise<FinishReport>;
+  lastFinish(shootId: string): Promise<FinishSummary | null>;
+  undoFinish(batchId: string): Promise<UndoReport>;
   onDerived(handler: (event: DerivedEvent) => void): Promise<UnlistenFn>;
   onCacheProgress(handler: (event: CacheProgress) => void): Promise<UnlistenFn>;
 }
@@ -93,6 +181,10 @@ const desktopBackend: Backend = {
   openShoot: (shootId) => invoke<OpenedShoot>("open_shoot", { shootId }),
   ensurePreview: (photoId) => invoke<string>("ensure_preview", { photoId }),
   applyMarks: (updates) => invoke<void>("apply_marks", { updates }),
+  finishPlan: (shootId) => invoke<FinishPlan>("finish_plan", { shootId }),
+  finish: (shootId, options) => invoke<FinishReport>("finish_shoot", { shootId, options }),
+  lastFinish: (shootId) => invoke<FinishSummary | null>("last_finish", { shootId }),
+  undoFinish: (batchId) => invoke<UndoReport>("undo_finish", { batchId }),
   onDerived: (handler) => listen<DerivedEvent>("derived", (event) => handler(event.payload)),
   onCacheProgress: (handler) => listen<CacheProgress>("cache-progress", (event) => handler(event.payload))
 };
@@ -126,6 +218,9 @@ const demoManifest = (): Promise<DemoManifest> =>
       }
       return data;
     }));
+
+/** Demo finishing runs: the photos as they were, so undo can put them back. No file is touched. */
+const demoRuns = new Map<string, { shootId: string; before: Photo[]; summary: FinishSummary }>();
 
 const demoBackend: Backend = {
   listShoots: async () => (await demoManifest()).shoots,
@@ -162,6 +257,62 @@ const demoBackend: Backend = {
     } catch {
       // Storage may be unavailable; the marks still hold for this page.
     }
+  },
+  finishPlan: async (shootId) => demoPlan((await demoManifest()).photos[shootId] ?? []),
+  finish: async (shootId, options) => {
+    const data = await demoManifest();
+    const before = data.photos[shootId] ?? [];
+    const plan = demoPlan(before);
+    const batchId = `demo-${demoRuns.size + 1}`;
+    const report: FinishReport = {
+      batchId,
+      recycledPhotos: options.recycle ? plan.rejected : 0,
+      recycledFiles: options.recycle ? plan.recycleFiles : 0,
+      recycledBytes: options.recycle ? plan.recycleBytes : 0,
+      recycleRefused: null,
+      recycleFailed: [],
+      recycleSkipped: 0,
+      lost: [],
+      sidecarsCreated: options.writeSidecars ? plan.sidecars : 0,
+      sidecarsMerged: 0,
+      sidecarsUnchanged: 0,
+      sidecarFailed: [],
+      jpegOnly: options.writeSidecars ? plan.jpegOnly : 0,
+      writeRefused: null
+    };
+    if (options.recycle) data.photos[shootId] = before.filter((photo) => photo.flag !== -1);
+    demoRuns.set(batchId, {
+      shootId,
+      before,
+      summary: {
+        batchId,
+        createdAt: Math.floor(Date.now() / 1000),
+        recycledPhotos: report.recycledPhotos,
+        recycledFiles: report.recycledFiles,
+        recycledBytes: report.recycledBytes,
+        sidecars: report.sidecarsCreated
+      }
+    });
+    return report;
+  },
+  lastFinish: async (shootId) =>
+    [...demoRuns.values()].reverse().find((run) => run.shootId === shootId)?.summary ?? null,
+  undoFinish: async (batchId) => {
+    const run = demoRuns.get(batchId);
+    if (!run) throw new Error(`unknown finishing run ${batchId}`);
+    const data = await demoManifest();
+    // Photos that stayed keep the marks made since; the rejects come back as they were.
+    const current = new Map((data.photos[run.shootId] ?? []).map((photo) => [photo.id, photo]));
+    data.photos[run.shootId] = run.before.map((photo) => current.get(photo.id) ?? photo);
+    demoRuns.delete(batchId);
+    return {
+      restoredPhotos: run.summary.recycledPhotos,
+      restoredFiles: run.summary.recycledFiles,
+      notRestored: [],
+      sidecarsReverted: run.summary.sidecars,
+      sidecarsKept: [],
+      complete: true
+    };
   },
   onDerived: async () => () => {},
   onCacheProgress: async () => () => {}
