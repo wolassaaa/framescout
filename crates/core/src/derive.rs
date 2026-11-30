@@ -131,12 +131,19 @@ fn decode_scaled(source: &Path, long_edge: u32) -> Result<DynamicImage> {
             GrayImage::from_raw(width, height, pixels).map(DynamicImage::ImageLuma8)
         }
         jpeg_decoder::PixelFormat::L16 => {
-            let gray: Vec<u8> = pixels.chunks_exact(2).map(|pair| pair[0]).collect();
+            let gray: Vec<u8> = pixels
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|pair| pair[0])
+                .collect();
             GrayImage::from_raw(width, height, gray).map(DynamicImage::ImageLuma8)
         }
         jpeg_decoder::PixelFormat::CMYK32 => {
             let rgb: Vec<u8> = pixels
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .flat_map(|cmyk| {
                     let k = u16::from(cmyk[3]);
                     [0, 1, 2].map(|index| ((u16::from(cmyk[index]) * k) / 255) as u8)
