@@ -1,6 +1,20 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, fileUrl, inDemo, inDesktopApp, type CacheProgress, type OpenedShoot, type Photo, type Shoot } from "./api";
+import {
+  api,
+  fileUrl,
+  inDemo,
+  inDesktopApp,
+  type CacheProgress,
+  type Card,
+  type CopyProgress,
+  type ImportDone,
+  type OpenedShoot,
+  type Photo,
+  type Shoot
+} from "./api";
+import { CardImport } from "./components/CardImport";
 import { Compare, compareWindow } from "./components/Compare";
+import { CopyBar, CopyResult } from "./components/CopyStatus";
 import { FilterBar } from "./components/FilterBar";
 import { Finish } from "./components/Finish";
 import { Grid, type PointerIntent } from "./components/Grid";
@@ -9,6 +23,7 @@ import { Library } from "./components/Library";
 import { Loupe } from "./components/Loupe";
 import { defaultFilters, distinct, flagCounts, isFiltering, matches, visibleItems, type Filters } from "./lib/filters";
 import { formatSpan } from "./lib/format";
+import { mergeArrivals } from "./lib/ingest";
 import {
   emptyHistory,
   marksOf,
@@ -109,6 +124,16 @@ export function App() {
   const [progress, setProgress] = useState<CacheProgress | null>(null);
   const [readyThumbs, setReadyThumbs] = useState<Set<string>>(new Set());
   const [previews, setPreviews] = useState<Map<string, string>>(new Map());
+  const [cards, setCards] = useState<Card[]>([]);
+  const [cardOffer, setCardOffer] = useState<Card | null>(null);
+  const [copying, setCopying] = useState<{ label: string; progress: CopyProgress | null } | null>(null);
+  const [copyDone, setCopyDone] = useState<ImportDone | null>(null);
+  const currentRef = useRef<OpenedShoot | null>(null);
+  currentRef.current = current;
+  const copyingRef = useRef(false);
+  copyingRef.current = copying !== null;
+  /** The shoot a card import fills opens by itself once, when its first photo lands. */
+  const autoOpen = useRef(false);
   const gridShape = useRef({ columns: 1, pageRows: 1 });
   const pending = useRef<{ thumbs: string[]; previews: Array<[string, string]>; frame: number | null }>({
     thumbs: [],
@@ -179,6 +204,7 @@ export function App() {
 
   const importPath = useCallback(
     async (path: string) => {
+      autoOpen.current = false;
       setImporting(true);
       setError(null);
       try {
@@ -202,6 +228,8 @@ export function App() {
   const openShoot = useCallback(
     (shootId: string) => {
       setError(null);
+      // Someone who opened a shoot themselves is not pulled into a card import's.
+      autoOpen.current = false;
       api.openShoot(shootId).then(show).catch((reason) => setError(String(reason)));
     },
     [show]
@@ -214,6 +242,111 @@ export function App() {
     setShowInfo(false);
     refreshShoots();
   }, [refreshShoots]);
+
+  // Card import. Photos join the open shoot as they land; marks made in the
+  // meantime stay as they are here.
+  const refreshCards = useCallback(() => {
+    api.listCards().then(setCards).catch(() => setCards([]));
+  }, []);
+
+  const takeIn = useCallback((opened: OpenedShoot) => {
+    setCurrent((previous) =>
+      previous && previous.shoot.id === opened.shoot.id
+        ? { shoot: opened.shoot, photos: mergeArrivals(previous.photos, opened.photos) }
+        : previous
+    );
+    setReadyThumbs(
+      (previous) => new Set([...previous, ...opened.photos.filter((item) => item.thumbReady).map((item) => item.id)])
+    );
+  }, []);
+
+  const arrive = useCallback(
+    async (shootId: string) => {
+      const shown = currentRef.current;
+      // Someone looking at another shoot is left there.
+      if (shown && shown.shoot.id !== shootId) return;
+      if (!shown && !autoOpen.current) return;
+      const opened = await api.shootPhotos(shootId);
+      if (!currentRef.current && autoOpen.current) {
+        autoOpen.current = false;
+        show(opened);
+      } else takeIn(opened);
+    },
+    [show, takeIn]
+  );
+
+  const settle = useCallback(
+    async (shootId: string) => {
+      refreshShoots();
+      // The open shoot gets its full list, and the cache job fills what is left.
+      if (currentRef.current?.shoot.id === shootId) takeIn(await api.openShoot(shootId));
+    },
+    [refreshShoots, takeIn]
+  );
+
+  const startCardImport = useCallback(async (card: Card, dest: string) => {
+    setCopying({ label: card.label, progress: null });
+    setCopyDone(null);
+    autoOpen.current = !currentRef.current;
+    try {
+      await api.startCardImport(card.root, card.label, dest);
+      setCardOffer(null);
+    } catch (reason) {
+      setCopying(null);
+      autoOpen.current = false;
+      setError(String(reason) === "import-running" ? t.card.busy : String(reason));
+    }
+  }, []);
+
+  const chooseCard = useCallback(async () => {
+    if (!inDesktopApp) return;
+    const { open } = await import("@tauri-apps/plugin-dialog");
+    const selected = await open({ directory: true, multiple: false });
+    if (typeof selected !== "string") return;
+    try {
+      setCardOffer(await api.cardFromFolder(selected));
+    } catch (reason) {
+      setError(String(reason).includes("no-dcim") ? t.card.noDcim : String(reason));
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!inDesktopApp) return;
+    refreshCards();
+    api
+      .cardImportRunning()
+      .then((label) => label && setCopying((previous) => previous ?? { label, progress: null }))
+      .catch(() => {});
+    // Readers Windows does not announce are found when the window comes back.
+    window.addEventListener("focus", refreshCards);
+    const subscriptions = [
+      api.onCardInserted((card) => {
+        setCards((previous) => [...previous.filter((item) => item.root !== card.root), card]);
+        if (!copyingRef.current) setCardOffer((offer) => offer ?? card);
+      }),
+      api.onCardRemoved((root) => {
+        setCards((previous) => previous.filter((item) => item.root !== root));
+        setCardOffer((offer) => (offer?.root === root ? null : offer));
+      }),
+      api.onImportProgress((event) => {
+        // Also rebuilds the bar in a window reloaded during the copy.
+        setCopying((previous) => ({ label: previous?.label ?? event.label, progress: event.progress }));
+        if (event.shootId) void arrive(event.shootId).catch((reason) => setError(String(reason)));
+      }),
+      api.onImportDone((event) => {
+        setCopying(null);
+        setCopyDone(event);
+        autoOpen.current = false;
+        refreshCards();
+        if (event.shootId) void settle(event.shootId).catch((reason) => setError(String(reason)));
+        else refreshShoots();
+      })
+    ];
+    return () => {
+      window.removeEventListener("focus", refreshCards);
+      subscriptions.forEach((subscription) => void subscription.then((unlisten) => unlisten()));
+    };
+  }, [refreshCards, refreshShoots, arrive, settle]);
 
   // Background cache events arrive one per photo; apply them once per frame.
   useEffect(() => {
@@ -501,8 +634,8 @@ export function App() {
 
   const onKey = (event: KeyboardEvent) => {
     if (event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement || event.altKey) return;
-    // The finishing page has its own keys; nothing behind it reacts.
-    if (finishing) return;
+    // The finishing page and the card import have their own keys; nothing behind them reacts.
+    if (finishing || cardOffer) return;
     if (!current) {
       if (!event.ctrlKey && !event.metaKey && event.key.toLowerCase() === "o") void chooseFolder();
       return;
@@ -637,8 +770,20 @@ export function App() {
         </div>
       )}
 
+      {copying && <CopyBar label={copying.label} progress={copying.progress} onStop={() => void api.cancelCardImport()} />}
+      {copyDone && <CopyResult done={copyDone} onDismiss={() => setCopyDone(null)} />}
+
       {!current ? (
-        <Library shoots={shoots} importing={importing} onImport={() => void chooseFolder()} onOpen={openShoot} />
+        <Library
+          shoots={shoots}
+          cards={cards}
+          importing={importing}
+          copying={copying !== null}
+          onImport={() => void chooseFolder()}
+          onImportCard={setCardOffer}
+          onChooseCard={() => void chooseCard()}
+          onOpen={openShoot}
+        />
       ) : (
         <div className={`workspace view-${compare ? "compare" : view}`}>
           <header className="topbar">
@@ -809,6 +954,10 @@ export function App() {
             </footer>
           )}
         </div>
+      )}
+
+      {cardOffer && !copying && (
+        <CardImport card={cardOffer} onStart={startCardImport} onClose={() => setCardOffer(null)} />
       )}
 
       {current && finishing && (

@@ -1,15 +1,20 @@
-import { fileUrl, inDemo, type Shoot } from "../api";
-import { formatSpan } from "../lib/format";
+import { fileUrl, inDemo, type Card, type Shoot } from "../api";
+import { formatBytes, formatSpan } from "../lib/format";
 import { t } from "../strings";
 
 interface LibraryProps {
   shoots: Shoot[];
+  cards: Card[];
   importing: boolean;
+  /** A card import is running; another cannot start. */
+  copying: boolean;
   onImport: () => void;
+  onImportCard: (card: Card) => void;
+  onChooseCard: () => void;
   onOpen: (shootId: string) => void;
 }
 
-export function Library({ shoots, importing, onImport, onOpen }: LibraryProps) {
+export function Library({ shoots, cards, importing, copying, onImport, onImportCard, onChooseCard, onOpen }: LibraryProps) {
   const total = shoots.reduce((sum, shoot) => sum + shoot.photoCount, 0);
 
   return (
@@ -19,11 +24,29 @@ export function Library({ shoots, importing, onImport, onOpen }: LibraryProps) {
           Frame<em>Scout</em>
           {inDemo && <span className="demo-badge">{t.demoBadge}</span>}
         </div>
-        <button className="pencil-button" onClick={onImport} disabled={importing || inDemo}>
-          <span aria-hidden className="plus">＋</span>
-          {importing ? t.importing : t.importFolder}
-        </button>
+        <div className="library-actions">
+          <button className="ghost-button" onClick={onChooseCard} disabled={copying || inDemo}>
+            {t.importCard}
+          </button>
+          <button className="pencil-button" onClick={onImport} disabled={importing || inDemo}>
+            <span aria-hidden className="plus">＋</span>
+            {importing ? t.importing : t.importFolder}
+          </button>
+        </div>
       </header>
+
+      {cards.length > 0 && (
+        <section className="card-strip" aria-label={t.card.plugged}>
+          <span className="faint">{t.card.plugged}</span>
+          {cards.map((card) => (
+            <button key={card.root} className="card-chip" onClick={() => onImportCard(card)} disabled={copying}>
+              <strong>{card.label}</strong>
+              <span className="mono faint">{t.card.summary(card.photos, formatBytes(card.bytes))}</span>
+              <span className="card-chip-go">{t.card.importThis}</span>
+            </button>
+          ))}
+        </section>
+      )}
 
       {shoots.length === 0 ? (
         <section className="library-empty">

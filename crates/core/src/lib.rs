@@ -1,11 +1,14 @@
 //! FrameScout core. Photos are read-only everywhere in this crate. The one
 //! step that changes a photo folder is [`finish`], after the user confirms:
-//! it writes XMP sidecars and moves rejected photos to the Recycle Bin.
+//! it writes XMP sidecars and moves rejected photos to the Recycle Bin. A
+//! card import ([`ingest`]) only adds new files and never replaces one; the
+//! card itself is only read.
 
 pub mod bursts;
 pub mod derive;
 pub mod finish;
 pub mod formats;
+pub mod ingest;
 pub mod library;
 pub mod meta;
 pub mod recycle;
@@ -14,6 +17,7 @@ pub mod xmp;
 
 pub use derive::DerivedKind;
 pub use finish::{FinishOptions, FinishPlan, FinishReport, FinishSummary, UndoReport};
+pub use ingest::{Card, CopyPlan, CopyProgress, CopyReport};
 pub use library::{Library, MarkUpdate, Photo, Shoot, COLORS};
 pub use recycle::{RecycleBin, SystemBin};
 pub use xmp::LabelNames;

@@ -68,7 +68,7 @@ pub struct Problem {
 }
 
 impl Problem {
-    fn new(path: &Path, reason: impl Into<String>) -> Self {
+    pub(crate) fn new(path: &Path, reason: impl Into<String>) -> Self {
         Self {
             file_name: path
                 .file_name()

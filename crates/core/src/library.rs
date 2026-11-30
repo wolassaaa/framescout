@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use crate::bursts::assign_bursts;
 use crate::derive::{self, DerivedKind};
 use crate::meta::{read_meta, PhotoMeta};
-use crate::scan::scan_folder;
+use crate::scan::{scan_folder, ScannedPhoto};
 
 const MIGRATIONS: &[&str] = &[
     r#"
@@ -181,13 +181,39 @@ impl Library {
     /// Scans `root`, reads EXIF in parallel and records every JPEG (with its
     /// RAW partner, if any). Re-importing the same folder refreshes it.
     pub fn import_folder(&self, root: &Path) -> Result<Shoot> {
-        let root = fs::canonicalize(root).with_context(|| format!("open {}", root.display()))?;
-        if !root.is_dir() {
-            return Err(anyhow!("{} is not a folder", root.display()));
-        }
+        let root = canonical_folder(root)?;
         let scan = scan_folder(&root);
-        let records: Vec<(String, crate::scan::ScannedPhoto, u64, i64, PhotoMeta)> = scan
-            .photos
+        let shoot_id = self.record(&root, scan.photos, Some(scan.raw_only.len()))?;
+        self.shoot(&shoot_id)?
+            .context("shoot vanished after import")
+    }
+
+    /// Adds photos that have just landed in `root` (a card import in
+    /// progress) to its shoot. Photos already on record keep their decisions
+    /// and nothing is dropped; the import of the whole folder at the end of
+    /// the copy settles the rest. The photos' paths must be under `root` as
+    /// resolved by the file system, as the card import gives them.
+    pub fn add_photos(&self, root: &Path, photos: Vec<ScannedPhoto>) -> Result<Shoot> {
+        let root = canonical_folder(root)?;
+        let shoot_id = self.record(&root, photos, None)?;
+        self.shoot(&shoot_id)?
+            .context("shoot vanished after import")
+    }
+
+    /// The id of the photo whose JPEG is at `jpeg` (a resolved path).
+    pub fn photo_id(jpeg: &Path) -> String {
+        path_key(jpeg)
+    }
+
+    /// Records `photos` in the shoot of `root`. With `raw_only` (a full scan),
+    /// photos no longer in the folder drop out; without it, nothing is dropped.
+    fn record(
+        &self,
+        root: &Path,
+        photos: Vec<ScannedPhoto>,
+        raw_only: Option<usize>,
+    ) -> Result<String> {
+        let records: Vec<(String, ScannedPhoto, u64, i64, PhotoMeta)> = photos
             .into_par_iter()
             .filter_map(|photo| {
                 let metadata = fs::metadata(&photo.jpeg).ok()?;
@@ -203,16 +229,24 @@ impl Library {
 
         let root_text = root.to_string_lossy().into_owned();
         let shoot_id = hash_hex(&root_text);
-        let name = shoot_name(&root).unwrap_or_else(|| root_text.clone());
+        let name = shoot_name(root).unwrap_or_else(|| root_text.clone());
 
         let mut db = self.db();
         let tx = db.transaction()?;
         tx.execute(
             "INSERT INTO shoots (id, root, name, imported_at, raw_only) VALUES (?1, ?2, ?3, ?4, ?5)
-             ON CONFLICT(id) DO UPDATE SET imported_at = excluded.imported_at, raw_only = excluded.raw_only",
-            params![shoot_id, root_text, name, unix_now(), scan.raw_only.len() as i64],
+             ON CONFLICT(id) DO UPDATE SET imported_at = excluded.imported_at,
+                raw_only = COALESCE(?6, raw_only)",
+            params![
+                shoot_id,
+                root_text,
+                name,
+                unix_now(),
+                raw_only.unwrap_or(0) as i64,
+                raw_only.map(|count| count as i64)
+            ],
         )?;
-        {
+        if raw_only.is_some() {
             // Photos removed from the folder since the last import drop out;
             // everything else keeps its decisions. Photos FrameScout moved to
             // the Recycle Bin stay on record so that undo brings them back whole.
@@ -269,9 +303,7 @@ impl Library {
             }
         }
         tx.commit()?;
-        drop(db);
-        self.shoot(&shoot_id)?
-            .context("shoot vanished after import")
+        Ok(shoot_id)
     }
 
     pub fn shoots(&self) -> Result<Vec<Shoot>> {
@@ -506,6 +538,14 @@ fn migrate(connection: &mut Connection) -> Result<()> {
     Ok(())
 }
 
+fn canonical_folder(root: &Path) -> Result<PathBuf> {
+    let root = fs::canonicalize(root).with_context(|| format!("open {}", root.display()))?;
+    if !root.is_dir() {
+        return Err(anyhow!("{} is not a folder", root.display()));
+    }
+    Ok(root)
+}
+
 /// Camera folders like `100EOSR5` or `101MSDCF` say little on their own, so
 /// they are named after their parent as well: `3.13 · 100EOSR5`.
 fn shoot_name(root: &Path) -> Option<String> {
@@ -693,6 +733,66 @@ mod tests {
         assert_eq!(
             marks,
             vec![("a.jpg", 1, 4, Some("red")), ("b.jpg", -1, 0, None)]
+        );
+    }
+
+    #[test]
+    fn photos_added_while_a_card_copies_keep_their_ids_and_marks_after_the_full_import() {
+        let card = tempfile::tempdir().unwrap();
+        let folder = card.path().join("DCIM").join("100CANON");
+        fs::create_dir_all(&folder).unwrap();
+        jpeg(&folder.join("IMG_0001.JPG"));
+        fs::write(folder.join("IMG_0001.CR3"), b"raw").unwrap();
+        jpeg(&folder.join("IMG_0002.JPG"));
+        jpeg(&folder.join("IMG_0003.JPG"));
+        let photos_dir = tempfile::tempdir().unwrap();
+        let data_dir = tempfile::tempdir().unwrap();
+        let dest = photos_dir.path().join("2026").join("2026-11-30 test");
+        let library = Library::open(data_dir.path()).unwrap();
+
+        let plan = crate::ingest::plan_copy(card.path(), &dest).unwrap();
+        let mut shoot_id = None;
+        let mut marked = false;
+        crate::ingest::run_copy(&plan, data_dir.path(), |_, photo| {
+            let Some(photo) = photo else { return true };
+            let shoot = library.add_photos(&dest, vec![photo]).unwrap();
+            let photos = library.photos(&shoot.id).unwrap();
+            // Nothing that landed earlier drops out when the next photo is added.
+            assert_eq!(photos.len() as u32, shoot.photo_count);
+            if !marked {
+                library
+                    .apply_marks(&[mark(&photos[0].id, -1, 2, Some("red"))])
+                    .unwrap();
+                marked = true;
+            }
+            shoot_id = Some(shoot.id);
+            true
+        })
+        .unwrap();
+        let shoot_id = shoot_id.unwrap();
+        let during: Vec<String> = library
+            .photos(&shoot_id)
+            .unwrap()
+            .into_iter()
+            .map(|photo| photo.id)
+            .collect();
+        assert_eq!(during.len(), 3);
+
+        let shoot = library.import_folder(&dest).unwrap();
+        assert_eq!(shoot.id, shoot_id);
+        assert_eq!((shoot.photo_count, shoot.raw_count), (3, 1));
+        assert_eq!(shoot.name, "2026-11-30 test");
+        let after = library.photos(&shoot_id).unwrap();
+        assert_eq!(
+            after
+                .iter()
+                .map(|photo| photo.id.clone())
+                .collect::<Vec<_>>(),
+            during
+        );
+        assert_eq!(
+            (after[0].flag, after[0].rating, after[0].color.as_deref()),
+            (-1, 2, Some("red"))
         );
     }
 

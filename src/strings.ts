@@ -184,6 +184,55 @@ export const t = {
     } as Record<string, string>,
     failed: "收尾没有完成"
   },
+  importCard: "从存储卡导入",
+  card: {
+    plugged: "已插入的存储卡",
+    importThis: "导入",
+    title: "从存储卡导入",
+    summary: (photos: number, size: string) => `${photos.toLocaleString()} 张照片 · ${size}`,
+    rawOnly: (count: number) => `另有 ${count.toLocaleString()} 个没有 JPEG 的 RAW：一起拷贝，但不显示。`,
+    others: (count: number) => `${count.toLocaleString()} 个视频和相机自己的文件不拷贝，留在卡上。`,
+    photoRoot: "照片根目录",
+    chooseRoot: "选择…",
+    noRoot: "先选一个存放照片的文件夹，以后会记住。",
+    date: "日期",
+    name: "拍摄名称",
+    namePlaceholder: "例如 上海站 排位赛",
+    dest: "拷贝到",
+    planning: "正在清点…",
+    alreadyThere: (count: number) =>
+      `${count.toLocaleString()} 个文件在目标位置已有，大小一致：拷贝时逐个比对哈希，一致的跳过。`,
+    conflicts: (count: number) =>
+      `${count.toLocaleString()} 个文件在目标位置已有同名的其他文件：这些照片不拷贝，已有的文件不会被替换。换个拍摄名称可以避开。`,
+    keepsFolders: "卡上不同文件夹里有同名文件，所以保留卡上的文件夹（例如 100CANON）。",
+    promise: "卡上的文件只读不改。每个文件拷贝后读回比对哈希，一致才算拷完。第一张拷完就可以开始筛。",
+    start: "开始导入",
+    cancel: "取消",
+    noDcim: "这个位置找不到相机的 DCIM 文件夹。请选存储卡的根目录或者里面的 DCIM 文件夹。",
+    copying: (label: string, done: number, total: number) =>
+      `正在从 ${label} 拷贝 ${done.toLocaleString()} / ${total.toLocaleString()} 张`,
+    failedSoFar: (count: number) => `${count.toLocaleString()} 张出错`,
+    stop: "停止",
+    doneTitle: "导入完成",
+    stoppedTitle: "导入已停止",
+    failedTitle: "导入没有完成",
+    copied: (photos: number, files: number, size: string) =>
+      `已拷贝并校验 ${photos.toLocaleString()} 张（${files.toLocaleString()} 个文件，${size}）`,
+    skipped: (files: number) => `${files.toLocaleString()} 个文件此前已经拷过，哈希一致，跳过`,
+    cardUntouched: "卡上的文件没有改动。",
+    stopped: {
+      "card-removed": "存储卡被拔出，拷贝停在这里。已拷完的照片都校验过；重新插卡导入，会接着拷剩下的。",
+      cancelled: "已按你的要求停止。再次导入会跳过已经拷完的文件。",
+      "destination-removed": "目标文件夹或它所在的盘不见了，拷贝停在这里。已拷完的照片都校验过；接回那个盘后再次导入，会接着拷剩下的。"
+    } as Record<string, string>,
+    failed: (count: number) => `${count.toLocaleString()} 个文件没有拷贝：`,
+    reasons: {
+      conflict: "目标位置已有同名的其他文件，没有替换",
+      "verify-failed": "拷贝后读回的内容和卡上不一致，这份拷贝已丢弃"
+    } as Record<string, string>,
+    manifest: "校验记录",
+    busy: "另一张卡正在导入，完成后再试。"
+  },
   stackOf: (count: number) => `${count} 张连拍`,
   error: "出错了",
   dismiss: "关闭"

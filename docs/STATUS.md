@@ -184,3 +184,54 @@ Checklist for the user (the desktop app; about ten minutes):
 3. While there, confirm steps 1 and 2 on screen: import by picker and by drag-and-drop, `P` / `X` / `U`, stars, colours, `Ctrl+Z`, the filter bar, `S` to stack bursts, `C` to compare.
 
 Next: step 4 — card detection, copy with verification, browse while copying.
+
+## Step 4 — card import: detection, verified copy, culling while it copies (2026-11-30)
+
+Built in roadmap week 2 at the user's request, before the step 3 checklist above was done in the desktop window. Steps 3 and 4 both still wait for that check.
+
+Delivered:
+
+- Card detection. Every two seconds the app looks at each drive's root (removable drives, and fixed drives other than the system drive, for CFexpress readers that Windows reports as fixed) for a `DCIM` folder. A card that appears opens the import page; the library page lists the cards plugged in and offers 从存储卡导入, which takes any folder on a card (the root, `DCIM` or a camera folder) for readers that are not noticed. Windows sends no device event to a program without its own window procedure, hence the polling; it reads only the drive roots.
+- The import page shows the card's photos and size, the RAW files without a JPEG (copied, not shown) and the other files (videos, the camera's own files; not copied), and asks for the photo root (remembered), date (of the card's first photo) and a name. The photos go to `<photo root>\YYYY\YYYY-MM-DD name\`. Before anything is written it lists what is already there and what is in the way.
+- The copy. Card files are only opened for reading. Each photo's files go RAW first, JPEG last, each one under a temporary name (`*.framescout-part`), read back from the disk past Windows' file cache and compared by BLAKE3 hash with the bytes read from the card, and only then renamed to its real name, with a rename that fails rather than replace a file. The card's file times are kept on the copies. Every file goes into a manifest with its hash, in the app's data folder (`imports\*.tsv`).
+- What is never done: a file at the destination is never replaced. A file of the same name and size is compared by hash and skipped when equal (so a second import of the same card is a check, not a copy); anything else of the photo's name (another day's `IMG_0001.JPG`, another camera's RAW) keeps the whole photo out, before any of its files is written, so a RAW never lands next to a JPEG that is not its own. Card folders such as `100CANON` are kept only when two of them hold the same name. A destination on the card itself is refused.
+- Culling while it copies. Each photo goes into the library about a second after it lands, with its thumbnail and preview made alongside the copy; the shoot opens by itself on the first photo if the library page was showing, and marks made during the copy stay. A thin bar at the top shows the copy and can stop it. Taking the card out, or losing the destination drive, stops the copy between files and says so. A full scan at the end settles the shoot.
+- The result panel: photos copied and checked, files skipped because they were already there, anything left out and why, and the manifest's path.
+
+Measured with `cargo run --release -p framescout-core --example bench_card_copy -- <card> <destination> 100`: the first 100 photos of the R5 Mark II folder (124 files, 4.6 GB; its parent reached through a junction named `DCIM`, since no card was at hand), from the G: hard disk to the D: SSD.
+
+| Measure | Result |
+| --- | --- |
+| Describe the card (8,000 photos, 14,607 photo files) | 0.6–3.3 s |
+| Copy, write and read back from the disk | 330 MB/s with the source cold (13.9 s); 371 MB/s on a second run, from the OS cache |
+| First photo in the library | 0.23–0.25 s after the start |
+| Copies and card files hashed again against the manifest | 124 of 124 equal |
+| The source folder's 14,716 files (size and time) | unchanged |
+
+A second agent reviewed the step and found nothing that writes to the card or replaces a file. It found three faults, all fixed with tests: a RAW could be paired with another photo's JPEG after the camera's counter rolled over (pairing goes by name without extension, the folder rule went by full name); the read-back was answered from Windows' file cache, so it did not prove the disk held the bytes; and a panic in the copy, or reloading the window during it, left the copy bar up and every later import refused.
+
+Checks: 65 Rust tests (49 before; 16 for the import), 53 Vitest tests (4 for the import), clippy with warnings as errors, rustfmt, production build.
+
+Not verified, and known limits:
+
+- A real card and reader. The copy was measured from a hard disk; card speeds, readers that Windows reports in other ways, and the page opening on insertion were not tried. The test of the drive scan only runs where a card is plugged in.
+- The card is read once. The check proves the copy on the disk holds the bytes the reader returned; a reader that returns wrong bytes without an error is not caught. A second read of the card would catch it at twice the card time.
+- Closing the app during a copy: there is no question first. Photos that landed in the last second are not in the library until the folder is imported again, a `*.framescout-part` file stays until the same import runs again, and the RAW-only count is not refreshed.
+- Flips during a copy: the open shoot's list is fetched again about once a second while photos arrive; flip times during a copy were not measured.
+- Videos are not copied.
+
+Checklist for the user (about fifteen minutes, needs a card):
+
+1. `npm run app`, then put a card in. The import page should open within a few seconds. If it does not, use 从存储卡导入 on the library page and pick the card, and note the reader's make.
+2. Pick a photo root, a name, and start. The shoot should open while the bar runs; cull a few frames during the copy, and stop and restart it once.
+3. When it ends, check on the card that nothing changed (same file count; Explorer's modified times), and that the shoot holds every photo with its RAW.
+4. Put the same card in again and import to the same name: everything should be reported as already there, nothing copied.
+5. Pull the card during a copy: the bar should stop and say the card was removed; import again to finish.
+
+## Installer and automated checks (2026-11-30)
+
+- `.github/workflows/ci.yml`: on every push and pull request, on Windows, `npm run check`, clippy with warnings as errors, rustfmt and the production build; then the NSIS installer, kept as a build artifact. A tag such as `v2.0.0-beta.1` also attaches the installer to a draft release, published by hand. Not run yet: it runs once this is pushed.
+- The installer: `npx tauri build` makes `target\release\bundle\nsis\FrameScout_0.2.0_x64-setup.exe` (3.9 MB). It installs for the current user without administrator rights, in Chinese or English, and shows the MIT licence. It is not code-signed, so Windows SmartScreen warns before it runs.
+- `scripts\sandbox-install.ps1` opens the newest installer in Windows Sandbox, a clean Windows that is discarded on close; that is the M2 check "installs and runs on a clean Windows". Windows Sandbox is not turned on on this machine (Settings, Optional features, More Windows features, Windows Sandbox; needs a restart), so the check has not been done.
+
+Next: the step 3 and 4 checklists in the desktop window; then step 5 (focus and exposure, YOLOX).

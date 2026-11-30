@@ -53,11 +53,12 @@ pub fn scan_folder(root: &Path) -> ScanResult {
             stem.to_lowercase(),
         );
         let slot = slots.entry(key).or_default();
-        // If a folder somehow holds two candidates, keep the first one walked.
-        if jpeg {
-            slot.jpeg.get_or_insert(path);
-        } else {
-            slot.raw.get_or_insert(path);
+        // If a folder holds two candidates (IMG_1.JPG and IMG_1.jpeg), keep
+        // the first by path, whatever order the disk lists them in. A card
+        // import picks the same one.
+        let candidate = if jpeg { &mut slot.jpeg } else { &mut slot.raw };
+        if candidate.as_ref().is_none_or(|kept| path < *kept) {
+            *candidate = Some(path);
         }
     }
 

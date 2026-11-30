@@ -8,6 +8,7 @@
 use std::fs::{self, File};
 use std::io::{BufReader, BufWriter};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::{bail, Context, Result};
 use image::codecs::jpeg::JpegEncoder;
@@ -75,7 +76,11 @@ fn write_jpeg(image: &DynamicImage, destination: &Path, quality: u8) -> Result<(
     if let Some(parent) = destination.parent() {
         fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
     }
-    let temporary = destination.with_extension("tmp");
+    // Two writers of the same image (the background job and a preview asked
+    // for by the loupe, or a card import) each get their own temporary file.
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let temporary =
+        destination.with_extension(format!("{}.tmp", NEXT.fetch_add(1, Ordering::Relaxed)));
     {
         let file =
             File::create(&temporary).with_context(|| format!("create {}", temporary.display()))?;
@@ -84,8 +89,13 @@ fn write_jpeg(image: &DynamicImage, destination: &Path, quality: u8) -> Result<(
             .encode_image(&image.to_rgb8())
             .context("encode derived jpeg")?;
     }
-    fs::rename(&temporary, destination)
-        .with_context(|| format!("finalise {}", destination.display()))?;
+    if let Err(error) = fs::rename(&temporary, destination) {
+        let _ = fs::remove_file(&temporary);
+        // The other writer got there first, or its file is being shown.
+        if !destination.exists() {
+            return Err(error).with_context(|| format!("finalise {}", destination.display()));
+        }
+    }
     Ok(())
 }
 

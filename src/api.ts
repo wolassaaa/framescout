@@ -140,6 +140,72 @@ export interface UndoReport {
   complete: boolean;
 }
 
+/** A memory card, or a folder holding a camera's DCIM folder. */
+export interface Card {
+  root: string;
+  label: string;
+  /** Photos with a JPEG. */
+  photos: number;
+  /** RAW files without a JPEG: copied, not shown. */
+  rawOnly: number;
+  /** Photo files (JPEG and RAW) and their total size: what an import copies. */
+  files: number;
+  bytes: number;
+  /** Videos and the camera's own files in DCIM. Not copied. */
+  otherFiles: number;
+  firstCaptured: string | null;
+}
+
+/** What a card import would do; nothing has been written yet. */
+export interface CopyPlan {
+  source: string;
+  dest: string;
+  photos: number;
+  files: number;
+  bytes: number;
+  /** Files already at the destination with the same size; compared by hash and skipped when equal. */
+  alreadyThere: number;
+  /** Destination files with other contents. Their photos are left out; nothing is replaced. */
+  conflicts: string[];
+  keepsFolders: boolean;
+  otherFiles: number;
+}
+
+export interface CopyProgress {
+  photosDone: number;
+  photos: number;
+  bytesDone: number;
+  bytes: number;
+  failed: number;
+}
+
+export interface CopyReport {
+  dest: string;
+  /** Photos whose every file is at the destination and matches the card. */
+  photos: number;
+  copiedFiles: number;
+  alreadyThere: number;
+  bytes: number;
+  failed: Problem[];
+  /** "card-removed" or "cancelled" when the copy ended early. */
+  stopped: string | null;
+  /** Every file with its hash. */
+  manifest: string;
+}
+
+export interface ImportProgress {
+  /** The card's label. */
+  label: string;
+  progress: CopyProgress;
+  shootId: string | null;
+}
+
+export interface ImportDone {
+  report: CopyReport | null;
+  shootId: string | null;
+  error: string | null;
+}
+
 export interface DerivedEvent {
   photoId: string;
   kind: "thumb" | "preview";
@@ -164,6 +230,19 @@ interface Backend {
   undoFinish(batchId: string): Promise<UndoReport>;
   onDerived(handler: (event: DerivedEvent) => void): Promise<UnlistenFn>;
   onCacheProgress(handler: (event: CacheProgress) => void): Promise<UnlistenFn>;
+  listCards(): Promise<Card[]>;
+  cardFromFolder(path: string): Promise<Card>;
+  planCardImport(cardRoot: string, photoRoot: string, date: string, name: string): Promise<CopyPlan>;
+  startCardImport(cardRoot: string, label: string, dest: string): Promise<void>;
+  cancelCardImport(): Promise<void>;
+  /** The label of the card being imported, if an import runs. */
+  cardImportRunning(): Promise<string | null>;
+  /** The shoot's photos now, without restarting the cache job (used during a card import). */
+  shootPhotos(shootId: string): Promise<OpenedShoot>;
+  onCardInserted(handler: (card: Card) => void): Promise<UnlistenFn>;
+  onCardRemoved(handler: (root: string) => void): Promise<UnlistenFn>;
+  onImportProgress(handler: (event: ImportProgress) => void): Promise<UnlistenFn>;
+  onImportDone(handler: (event: ImportDone) => void): Promise<UnlistenFn>;
 }
 
 export const inDesktopApp = isTauri();
@@ -186,7 +265,23 @@ const desktopBackend: Backend = {
   lastFinish: (shootId) => invoke<FinishSummary | null>("last_finish", { shootId }),
   undoFinish: (batchId) => invoke<UndoReport>("undo_finish", { batchId }),
   onDerived: (handler) => listen<DerivedEvent>("derived", (event) => handler(event.payload)),
-  onCacheProgress: (handler) => listen<CacheProgress>("cache-progress", (event) => handler(event.payload))
+  onCacheProgress: (handler) => listen<CacheProgress>("cache-progress", (event) => handler(event.payload)),
+  listCards: () => invoke<Card[]>("list_cards"),
+  cardFromFolder: (path) => invoke<Card>("card_from_folder", { path }),
+  planCardImport: (cardRoot, photoRoot, date, name) =>
+    invoke<CopyPlan>("plan_card_import", { cardRoot, photoRoot, date, name }),
+  startCardImport: (cardRoot, label, dest) => invoke<void>("start_card_import", { cardRoot, label, dest }),
+  cancelCardImport: () => invoke<void>("cancel_card_import"),
+  cardImportRunning: () => invoke<string | null>("card_import_running"),
+  shootPhotos: (shootId) => invoke<OpenedShoot>("shoot_photos", { shootId }),
+  onCardInserted: (handler) => listen<Card>("card-inserted", (event) => handler(event.payload)),
+  onCardRemoved: (handler) => listen<string>("card-removed", (event) => handler(event.payload)),
+  onImportProgress: (handler) => listen<ImportProgress>("import-progress", (event) => handler(event.payload)),
+  onImportDone: (handler) => listen<ImportDone>("import-done", (event) => handler(event.payload))
+};
+
+const noCards = async () => {
+  throw new Error("演示模式不能从存储卡导入，请在桌面程序中使用。");
 };
 
 interface DemoManifest {
@@ -315,7 +410,18 @@ const demoBackend: Backend = {
     };
   },
   onDerived: async () => () => {},
-  onCacheProgress: async () => () => {}
+  onCacheProgress: async () => () => {},
+  listCards: async () => [],
+  cardFromFolder: noCards,
+  planCardImport: noCards,
+  startCardImport: noCards,
+  cancelCardImport: async () => {},
+  cardImportRunning: async () => null,
+  shootPhotos: (shootId) => demoBackend.openShoot(shootId),
+  onCardInserted: async () => () => {},
+  onCardRemoved: async () => () => {},
+  onImportProgress: async () => () => {},
+  onImportDone: async () => () => {}
 };
 
 export const api: Backend = inDesktopApp ? desktopBackend : demoBackend;
