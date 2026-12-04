@@ -1,10 +1,21 @@
-import type { FlagCounts, Filters, FlagFilter, IsoFilter, ShutterFilter } from "../lib/filters";
+import type {
+  FlagCounts,
+  Filters,
+  FlagFilter,
+  IsoFilter,
+  Order,
+  QualityCounts,
+  QualityFilter,
+  ShutterFilter
+} from "../lib/filters";
 import { COLORS } from "../lib/marks";
 import { t } from "../strings";
 
 interface FilterBarProps {
   filters: Filters;
   counts: FlagCounts;
+  /** The quick pass's progress and suggestions; its controls appear once photos are measured. */
+  quality: QualityCounts;
   shown: number;
   cameras: string[];
   lenses: string[];
@@ -19,7 +30,7 @@ interface FilterBarProps {
 
 const FLAGS: FlagFilter[] = ["all", "unflagged", "kept", "rejected"];
 
-/** Culling filters: decision, stars, colour, camera facts, burst stacking. */
+/** Culling filters: decision, stars, colour, camera facts, the quick sharpness pass, burst stacking. */
 export function FilterBar(props: FilterBarProps) {
   const { filters, counts, onChange } = props;
   const set = <K extends keyof Filters>(key: K, value: Filters[K]) => onChange({ ...filters, [key]: value });
@@ -95,6 +106,31 @@ export function FilterBar(props: FilterBarProps) {
           </option>
         ))}
       </select>
+
+      {props.quality.measured > 0 && (
+        <>
+          <select
+            value={filters.quality}
+            onChange={(event) => set("quality", event.target.value as QualityFilter)}
+            title={t.quality.title}
+          >
+            {(Object.keys(t.filters.quality) as QualityFilter[]).map((key) => (
+              <option key={key} value={key}>
+                {t.filters.quality[key]}
+                {key === "review" && t.filters.qualityCount(props.quality.review + props.quality.reject)}
+                {key === "reject" && t.filters.qualityCount(props.quality.reject)}
+              </option>
+            ))}
+          </select>
+          <select value={filters.order} onChange={(event) => set("order", event.target.value as Order)}>
+            {(Object.keys(t.filters.order) as Order[]).map((key) => (
+              <option key={key} value={key}>
+                {t.filters.order[key]}
+              </option>
+            ))}
+          </select>
+        </>
+      )}
 
       {props.filtering && (
         <button className="text-button" onClick={props.onReset}>

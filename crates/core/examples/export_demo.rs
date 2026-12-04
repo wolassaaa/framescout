@@ -33,7 +33,10 @@ fn main() -> anyhow::Result<()> {
         sample
             .par_iter_mut()
             .try_for_each(|photo| -> anyhow::Result<()> {
-                let (thumb, preview) = library.ensure_all(&photo.id)?;
+                // Images and the quick sharpness pass, as the app's cache job makes them.
+                let prepared = library.prepare(&photo.id)?;
+                let (thumb, preview) = (prepared.thumb, prepared.preview);
+                photo.score = Some(prepared.score);
                 let thumb_name = format!("{}_t.jpg", photo.id);
                 let preview_name = format!("{}_p.jpg", photo.id);
                 fs::copy(thumb, out.join("img").join(&thumb_name))?;

@@ -1,8 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { fileUrl } from "../api";
+import { fileUrl, type Photo } from "../api";
 import { formatClock, frameNumber, rawExtension } from "../lib/format";
 import type { VisibleItem } from "../lib/filters";
 import { gridLayout, type GridShape } from "../lib/navigation";
+import { suggestionStands } from "../lib/sharpness";
 import { t } from "../strings";
 import { ColorDot, markClasses, Stars, Strike, Tick } from "./MarkGlyphs";
 
@@ -17,6 +18,8 @@ interface GridProps {
   selection: Set<string>;
   cellSize: number;
   isReady: (photoId: string) => boolean;
+  /** The sharpest frame of each burst, by photo id. */
+  sharpest: Set<string>;
   onSelect: (index: number, intent: PointerIntent) => void;
   onOpen: (index: number) => void;
   onLayout: (columns: number, pageRows: number) => void;
@@ -24,8 +27,32 @@ interface GridProps {
 
 const PADDING = 28;
 
+/**
+ * The quick pass's word on a frame: the sharpest of its burst, or a frame
+ * it questions. Nothing on a frame the person has kept.
+ */
+function QualityBadge({ photo, sharpest }: { photo: Photo; sharpest: boolean }) {
+  const score = photo.score;
+  if (!score) return null;
+  const reasons = score.reasons.map((reason) => t.quality.reasons[reason]).join("；");
+  const title = `${t.quality.sharpness} ${Math.round(score.sharpness)}${reasons ? ` · ${reasons}` : ""}`;
+  if (suggestionStands(photo) && score.verdict !== "keep")
+    return (
+      <span className={`quality-badge is-${score.verdict}`} title={title}>
+        {t.quality.badge[score.verdict]}
+      </span>
+    );
+  if (sharpest)
+    return (
+      <span className="quality-badge is-sharpest" title={`${t.quality.sharpest} · ${title}`}>
+        {t.quality.badge.sharpest}
+      </span>
+    );
+  return null;
+}
+
 /** A contact sheet: 3:2 frames with an edge-print caption under each one. */
-export function Grid({ items, cursor, selection, cellSize, isReady, onSelect, onOpen, onLayout }: GridProps) {
+export function Grid({ items, cursor, selection, cellSize, isReady, sharpest, onSelect, onOpen, onLayout }: GridProps) {
   const scroller = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState({ width: 0, height: 0 });
   const [scrollTop, setScrollTop] = useState(0);
@@ -108,6 +135,7 @@ export function Grid({ items, cursor, selection, cellSize, isReady, onSelect, on
                 {item.stack}
               </span>
             )}
+            <QualityBadge photo={photo} sharpest={sharpest.has(photo.id)} />
           </div>
           <figcaption className="edge-print">
             <ColorDot color={photo.color} />

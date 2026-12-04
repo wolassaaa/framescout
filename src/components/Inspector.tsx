@@ -1,10 +1,13 @@
 import type { Photo } from "../api";
 import { formatAperture, formatBytes, formatCaptured, formatFocal, formatShutter, rawExtension } from "../lib/format";
+import { shareOfBest, type BurstBest } from "../lib/sharpness";
 import { TARGET_MS, type FlipSummary } from "../lib/timing";
 import { t } from "../strings";
 
 interface InspectorProps {
   photo: Photo | undefined;
+  /** The sharpest frame of the photo's burst, if it is in one. */
+  best: BurstBest | undefined;
   /** Measured flip times in the loupe; null before the first flip. */
   flips: FlipSummary | null;
   onResetFlips: () => void;
@@ -12,8 +15,10 @@ interface InspectorProps {
 }
 
 /** A sheet that slides over the right edge; toggled with I. */
-export function Inspector({ photo, flips, onResetFlips, onClose }: InspectorProps) {
+export function Inspector({ photo, best, flips, onResetFlips, onClose }: InspectorProps) {
   if (!photo) return null;
+  const score = photo.score;
+  const share = shareOfBest(photo, best);
   const exposure = [formatShutter(photo.exposureTime), formatAperture(photo.aperture), photo.iso ? `ISO ${photo.iso}` : null]
     .filter(Boolean)
     .join("   ");
@@ -53,6 +58,36 @@ export function Inspector({ photo, flips, onResetFlips, onClose }: InspectorProp
             </div>
           ))}
       </dl>
+      <section className="quality" aria-label={t.quality.title}>
+        <header>
+          <span>{t.quality.title}</span>
+        </header>
+        {score ? (
+          <>
+            <p className={`quality-verdict mono is-${score.verdict}`}>
+              {t.quality.verdict[score.verdict]}
+              <span className="faint">
+                {"  "}
+                {t.quality.sharpness} {Math.round(score.sharpness).toLocaleString()} · {t.quality.whole}{" "}
+                {Math.round(score.whole).toLocaleString()}
+              </span>
+            </p>
+            {best && (
+              <p className="faint">{best.id === photo.id ? t.quality.sharpest : t.quality.ofBest(share ?? 0)}</p>
+            )}
+            {score.reasons.length > 0 && (
+              <ul className="quality-reasons">
+                {score.reasons.map((reason) => (
+                  <li key={reason}>{t.quality.reasons[reason]}</li>
+                ))}
+              </ul>
+            )}
+            <p className="faint">{t.quality.hint}</p>
+          </>
+        ) : (
+          <p className="faint">{t.quality.pending}</p>
+        )}
+      </section>
       <section className="flips" aria-label={t.flips.title}>
         <header>
           <span>{t.flips.title}</span>

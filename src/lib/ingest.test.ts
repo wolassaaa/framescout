@@ -26,7 +26,8 @@ const photo = (id: string, flag = 0, rating = 0, color: string | null = null): P
   iso: null,
   width: null,
   height: null,
-  orientation: 1
+  orientation: 1,
+  score: null
 });
 
 describe("shootDate", () => {

@@ -36,6 +36,7 @@ const photo = (id: string, patch: Partial<Photo> = {}): Photo => ({
   width: null,
   height: null,
   orientation: 1,
+  score: null,
   ...patch
 });
 

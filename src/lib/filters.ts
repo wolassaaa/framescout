@@ -1,9 +1,14 @@
 import type { Photo } from "../api";
 import type { ColorLabel } from "./marks";
+import { suggestionStands } from "./sharpness";
 
 export type FlagFilter = "all" | "unflagged" | "kept" | "rejected";
 export type ShutterFilter = "all" | "fast" | "mid" | "slow";
 export type IsoFilter = "all" | "low" | "mid" | "high";
+/** What the quick sharpness pass suggests: hide the frames it would reject, or show only those it questions. */
+export type QualityFilter = "all" | "hide-reject" | "review" | "reject";
+/** Capture order, or by the sharpness of the sharpest part of the frame. */
+export type Order = "time" | "soft-first" | "sharp-first";
 
 export interface Filters {
   flag: FlagFilter;
@@ -14,6 +19,8 @@ export interface Filters {
   lens: string | null;
   shutter: ShutterFilter;
   iso: IsoFilter;
+  quality: QualityFilter;
+  order: Order;
   /** Show one frame per burst. */
   stack: boolean;
 }
@@ -26,6 +33,8 @@ export const defaultFilters: Filters = {
   lens: null,
   shutter: "all",
   iso: "all",
+  quality: "all",
+  order: "time",
   stack: false
 };
 
@@ -44,6 +53,15 @@ export function isoBucket(iso: number | null): IsoFilter | null {
   return "high";
 }
 
+/** Photos kept by hand never count as questioned: the person has decided. */
+function matchesQuality(photo: Photo, quality: QualityFilter): boolean {
+  if (quality === "all") return true;
+  const verdict = suggestionStands(photo) ? photo.score?.verdict : undefined;
+  if (quality === "hide-reject") return verdict !== "reject";
+  if (quality === "review") return verdict === "review" || verdict === "reject";
+  return verdict === "reject";
+}
+
 export function matches(photo: Photo, filters: Filters): boolean {
   if (filters.flag === "unflagged" && photo.flag !== 0) return false;
   if (filters.flag === "kept" && photo.flag !== 1) return false;
@@ -54,6 +72,7 @@ export function matches(photo: Photo, filters: Filters): boolean {
   if (filters.lens && photo.lens !== filters.lens) return false;
   if (filters.shutter !== "all" && shutterBucket(photo.exposureTime) !== filters.shutter) return false;
   if (filters.iso !== "all" && isoBucket(photo.iso) !== filters.iso) return false;
+  if (!matchesQuality(photo, filters.quality)) return false;
   return true;
 }
 
@@ -64,7 +83,8 @@ export const isFiltering = (filters: Filters) =>
   filters.camera !== null ||
   filters.lens !== null ||
   filters.shutter !== "all" ||
-  filters.iso !== "all";
+  filters.iso !== "all" ||
+  filters.quality !== "all";
 
 /** A photo as shown: its frame number in the shoot and, when stacked, how many frames it stands for. */
 export interface VisibleItem {
@@ -73,17 +93,41 @@ export interface VisibleItem {
   stack: number;
 }
 
-/** The frame that represents a burst: a kept one, else the best rated, else the first not rejected. */
+/**
+ * The frame that represents a burst: a kept one, else the best rated, else
+ * one not rejected. Among equals the sharpest frame the quick pass does
+ * not turn down wins, then the first.
+ */
 function stackCover(members: Array<{ photo: Photo; frame: number }>) {
+  const decided = (photo: Photo) => (photo.flag === 1 ? 100 : 0) + photo.rating * 10 + (photo.flag === -1 ? -1000 : 0);
+  const sharp = (photo: Photo) =>
+    photo.score && photo.score.verdict !== "reject" ? photo.score.sharpness : -1;
   let best = members[0];
-  const score = (photo: Photo) => (photo.flag === 1 ? 100 : 0) + photo.rating * 10 + (photo.flag === -1 ? -1000 : 0);
-  for (const member of members) if (score(member.photo) > score(best.photo)) best = member;
+  for (const member of members) {
+    const byPerson = decided(member.photo) - decided(best.photo);
+    if (byPerson > 0 || (byPerson === 0 && sharp(member.photo) > sharp(best.photo))) best = member;
+  }
   return best;
+}
+
+/** Unmeasured photos go last in either sharpness order. */
+function sortBySharpness(items: VisibleItem[], order: Order): VisibleItem[] {
+  if (order === "time") return items;
+  const direction = order === "soft-first" ? 1 : -1;
+  return [...items].sort((a, b) => {
+    const left = a.photo.score?.sharpness;
+    const right = b.photo.score?.sharpness;
+    if (left === undefined || right === undefined) {
+      if (left !== right) return left === undefined ? 1 : -1;
+      return a.frame - b.frame;
+    }
+    return (left - right) * direction || a.frame - b.frame;
+  });
 }
 
 export function visibleItems(photos: Photo[], filters: Filters): VisibleItem[] {
   const shown = photos.map((photo, frame) => ({ photo, frame })).filter(({ photo }) => matches(photo, filters));
-  if (!filters.stack) return shown.map((item) => ({ ...item, stack: 0 }));
+  if (!filters.stack) return sortBySharpness(shown.map((item) => ({ ...item, stack: 0 })), filters.order);
   const items: VisibleItem[] = [];
   let group: Array<{ photo: Photo; frame: number }> = [];
   const flush = () => {
@@ -97,7 +141,7 @@ export function visibleItems(photos: Photo[], filters: Filters): VisibleItem[] {
     group.push(item);
   }
   flush();
-  return items;
+  return sortBySharpness(items, filters.order);
 }
 
 export interface FlagCounts {
@@ -113,6 +157,25 @@ export function flagCounts(photos: Photo[]): FlagCounts {
     if (photo.flag === 1) counts.kept += 1;
     else if (photo.flag === -1) counts.rejected += 1;
     else counts.unflagged += 1;
+  }
+  return counts;
+}
+
+/** How far the quick pass has got, and what it suggests among the photos still undecided by hand. */
+export interface QualityCounts {
+  measured: number;
+  review: number;
+  reject: number;
+}
+
+export function qualityCounts(photos: Photo[]): QualityCounts {
+  const counts = { measured: 0, review: 0, reject: 0 };
+  for (const photo of photos) {
+    if (!photo.score) continue;
+    counts.measured += 1;
+    if (!suggestionStands(photo)) continue;
+    if (photo.score.verdict === "review") counts.review += 1;
+    else if (photo.score.verdict === "reject") counts.reject += 1;
   }
   return counts;
 }

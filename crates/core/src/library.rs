@@ -12,6 +12,7 @@ use rayon::prelude::*;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
+use crate::analyze::{self, Frame, Score, MEASURE_VERSION, MOTORSPORT};
 use crate::bursts::assign_bursts;
 use crate::derive::{self, DerivedKind};
 use crate::meta::{read_meta, PhotoMeta};
@@ -89,6 +90,20 @@ CREATE TABLE finish_sidecars (
 );
 CREATE INDEX finish_sidecars_by_batch ON finish_sidecars(batch_id);
 "#,
+    // Quick-pass measures, taken while the preview is made. They belong to
+    // one version of the file (derive_key) and of the measures; verdicts are
+    // worked out from them when photos load, so thresholds can change freely.
+    r#"
+CREATE TABLE measures (
+    photo_id       TEXT PRIMARY KEY REFERENCES photos(id) ON DELETE CASCADE,
+    derive_key     TEXT NOT NULL,
+    version        INTEGER NOT NULL,
+    peak           REAL NOT NULL,
+    whole          REAL NOT NULL,
+    shadow_clip    REAL NOT NULL,
+    highlight_clip REAL NOT NULL
+);
+"#,
 ];
 
 /// Colour labels, matching Lightroom's names so they can be written to XMP.
@@ -141,8 +156,18 @@ pub struct Photo {
     /// Burst group index within the shoot, in capture order.
     pub burst: u32,
     pub burst_size: u32,
+    /// The quick pass's sharpness and suggestion, once measured.
+    pub score: Option<Score>,
     #[serde(flatten)]
     pub meta: PhotoMeta,
+}
+
+/// A photo made ready to show: its cached images and its score.
+#[derive(Debug, Clone)]
+pub struct Prepared {
+    pub thumb: PathBuf,
+    pub preview: PathBuf,
+    pub score: Score,
 }
 
 pub struct Library {
@@ -356,15 +381,28 @@ impl Library {
     pub fn photos(&self, shoot_id: &str) -> Result<Vec<Photo>> {
         let db = self.db();
         let mut statement = db.prepare(
-            "SELECT id, shoot_id, jpeg_path, raw_path, file_size, derive_key, captured_at, camera, lens,
+            "SELECT photos.id, shoot_id, jpeg_path, raw_path, file_size, photos.derive_key, captured_at, camera, lens,
                     focal_length, exposure_time, aperture, iso, width, height, orientation,
-                    flag, rating, color
-             FROM photos WHERE shoot_id = ?1 AND recycled_batch IS NULL
+                    flag, rating, color, m.peak, m.whole, m.shadow_clip, m.highlight_clip
+             FROM photos
+             LEFT JOIN measures m ON m.photo_id = photos.id
+                AND m.derive_key = photos.derive_key AND m.version = ?2
+             WHERE shoot_id = ?1 AND recycled_batch IS NULL
              ORDER BY captured_at IS NULL, captured_at, jpeg_path",
         )?;
-        let rows = statement.query_map(params![shoot_id], |row| {
+        let rows = statement.query_map(params![shoot_id, MEASURE_VERSION], |row| {
             let jpeg_path: String = row.get(2)?;
             let derive_key: String = row.get(5)?;
+            let exposure_time: Option<f64> = row.get(10)?;
+            let frame = match row.get::<_, Option<f64>>(19)? {
+                Some(peak) => Some(Frame {
+                    peak,
+                    whole: row.get(20)?,
+                    shadow_clip: row.get(21)?,
+                    highlight_clip: row.get(22)?,
+                }),
+                None => None,
+            };
             Ok((
                 Photo {
                     id: row.get(0)?,
@@ -384,12 +422,13 @@ impl Library {
                     color: row.get(18)?,
                     burst: 0,
                     burst_size: 1,
+                    score: frame.map(|frame| Score::new(&frame, exposure_time, &MOTORSPORT)),
                     meta: PhotoMeta {
                         captured_at: row.get(6)?,
                         camera: row.get(7)?,
                         lens: row.get(8)?,
                         focal_length: row.get(9)?,
-                        exposure_time: row.get(10)?,
+                        exposure_time,
                         aperture: row.get(11)?,
                         iso: row.get(12)?,
                         width: row.get(13)?,
@@ -478,6 +517,91 @@ impl Library {
         let preview = paths.pop().context("missing preview path")?;
         let thumb = paths.pop().context("missing thumb path")?;
         Ok((thumb, preview))
+    }
+
+    /// Makes a photo ready to show: generates its thumbnail and preview if
+    /// missing and measures it for the quick pass, all from one read of the
+    /// source. A photo whose cache is already there is measured from its
+    /// preview. Measures are stored, so each photo is measured once.
+    pub fn prepare(&self, photo_id: &str) -> Result<Prepared> {
+        let (jpeg_path, derive_key, orientation, exposure_time, stored): (
+            String,
+            String,
+            u16,
+            Option<f64>,
+            Option<Frame>,
+        ) = self
+            .db()
+            .query_row(
+                "SELECT p.jpeg_path, p.derive_key, p.orientation, p.exposure_time,
+                        m.peak, m.whole, m.shadow_clip, m.highlight_clip
+                 FROM photos p LEFT JOIN measures m ON m.photo_id = p.id
+                    AND m.derive_key = p.derive_key AND m.version = ?2
+                 WHERE p.id = ?1",
+                params![photo_id, MEASURE_VERSION],
+                |row| {
+                    let stored = match row.get::<_, Option<f64>>(4)? {
+                        Some(peak) => Some(Frame {
+                            peak,
+                            whole: row.get(5)?,
+                            shadow_clip: row.get(6)?,
+                            highlight_clip: row.get(7)?,
+                        }),
+                        None => None,
+                    };
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, stored))
+                },
+            )
+            .optional()?
+            .with_context(|| format!("unknown photo {photo_id}"))?;
+        let thumb = self.derived_path(&derive_key, DerivedKind::Thumb);
+        let preview = self.derived_path(&derive_key, DerivedKind::Preview);
+        let missing: Vec<(&Path, DerivedKind)> = [
+            (thumb.as_path(), DerivedKind::Thumb),
+            (preview.as_path(), DerivedKind::Preview),
+        ]
+        .into_iter()
+        .filter(|(path, _)| !path.exists())
+        .collect();
+        let source = Path::new(&jpeg_path);
+
+        let frame = match stored {
+            Some(frame) => {
+                if !missing.is_empty() {
+                    derive::generate_set(source, &missing, orientation)?;
+                }
+                frame
+            }
+            None => {
+                let frame = if missing.is_empty() {
+                    analyze::measure_preview(&preview)?
+                } else {
+                    derive::generate_and_measure(source, &missing, orientation)?
+                };
+                self.db().execute(
+                    "INSERT INTO measures (photo_id, derive_key, version, peak, whole, shadow_clip, highlight_clip)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                     ON CONFLICT(photo_id) DO UPDATE SET derive_key = excluded.derive_key,
+                        version = excluded.version, peak = excluded.peak, whole = excluded.whole,
+                        shadow_clip = excluded.shadow_clip, highlight_clip = excluded.highlight_clip",
+                    params![
+                        photo_id,
+                        derive_key,
+                        MEASURE_VERSION,
+                        frame.peak,
+                        frame.whole,
+                        frame.shadow_clip,
+                        frame.highlight_clip
+                    ],
+                )?;
+                frame
+            }
+        };
+        Ok(Prepared {
+            thumb,
+            preview,
+            score: Score::new(&frame, exposure_time, &MOTORSPORT),
+        })
     }
 
     fn ensure_kinds(&self, photo_id: &str, kinds: &[DerivedKind]) -> Result<Vec<PathBuf>> {
@@ -651,6 +775,48 @@ mod tests {
             .unwrap()
             .iter()
             .all(|photo| photo.thumb_ready));
+        assert_eq!(before, fingerprint(photos_dir.path()));
+    }
+
+    #[test]
+    fn preparing_a_photo_measures_it_once_and_its_score_comes_back_on_load() {
+        let photos_dir = tempfile::tempdir().unwrap();
+        let data_dir = tempfile::tempdir().unwrap();
+        // A sharp pattern and a flat grey frame (nothing sharp anywhere).
+        RgbImage::from_fn(2000, 1300, |x, y| {
+            let value = if (x / 4 + y / 4) % 2 == 0 { 30 } else { 220 };
+            Rgb([value, value, value])
+        })
+        .save(photos_dir.path().join("a.jpg"))
+        .unwrap();
+        RgbImage::from_pixel(2000, 1300, Rgb([128, 128, 128]))
+            .save(photos_dir.path().join("b.jpg"))
+            .unwrap();
+        let before = fingerprint(photos_dir.path());
+        let library = Library::open(data_dir.path()).unwrap();
+        let shoot = library.import_folder(photos_dir.path()).unwrap();
+        let photos = library.photos(&shoot.id).unwrap();
+        assert!(photos.iter().all(|photo| photo.score.is_none()));
+
+        let sharp = library.prepare(&photos[0].id).unwrap();
+        let flat = library.prepare(&photos[1].id).unwrap();
+        assert!(sharp.thumb.exists() && sharp.preview.exists());
+        assert_eq!(sharp.score.verdict, analyze::Verdict::Keep);
+        assert_eq!(flat.score.verdict, analyze::Verdict::Reject);
+        assert_eq!(flat.score.reasons, vec![analyze::Reason::Blurry]);
+
+        // Stored: a second call reads the measures back, and so does a load.
+        let again = library.prepare(&photos[0].id).unwrap();
+        assert_eq!(again.score, sharp.score);
+        let loaded = library.photos(&shoot.id).unwrap();
+        assert_eq!(loaded[0].score.as_ref(), Some(&sharp.score));
+        assert_eq!(loaded[1].score.as_ref(), Some(&flat.score));
+
+        // A cache cleared by hand is regenerated without measuring again.
+        fs::remove_file(&sharp.preview).unwrap();
+        let regenerated = library.prepare(&photos[0].id).unwrap();
+        assert!(regenerated.preview.exists());
+        assert_eq!(regenerated.score, sharp.score);
         assert_eq!(before, fingerprint(photos_dir.path()));
     }
 

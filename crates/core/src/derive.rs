@@ -15,6 +15,8 @@ use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
 use image::{DynamicImage, GrayImage, RgbImage};
 
+use crate::analyze::{self, Frame, PROXY_LONG_EDGE};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DerivedKind {
     Thumb,
@@ -57,19 +59,63 @@ pub fn generate_set(
     outputs: &[(&Path, DerivedKind)],
     orientation: u16,
 ) -> Result<()> {
-    let Some(largest) = outputs.iter().map(|(_, kind)| kind.long_edge()).max() else {
-        return Ok(());
+    run(source, outputs, orientation, false).map(|_| ())
+}
+
+/// Like [`generate_set`], and measures sharpness and exposure on the way
+/// down, at the proxy size the quick pass is tuned on. Costs one extra
+/// resize, which the smaller outputs then start from.
+pub fn generate_and_measure(
+    source: &Path,
+    outputs: &[(&Path, DerivedKind)],
+    orientation: u16,
+) -> Result<Frame> {
+    run(source, outputs, orientation, true)?.context("image too small to measure")
+}
+
+/// Decodes `source` oriented and at proxy size, and measures it. For tools
+/// that look at photos without a library.
+pub fn measure_source(source: &Path, orientation: u16) -> Result<Frame> {
+    generate_and_measure(source, &[], orientation)
+}
+
+fn run(
+    source: &Path,
+    outputs: &[(&Path, DerivedKind)],
+    orientation: u16,
+    measure: bool,
+) -> Result<Option<Frame>> {
+    let largest = outputs.iter().map(|(_, kind)| kind.long_edge()).max();
+    // Measures always come from the preview-sized image, whichever outputs
+    // are made, so a photo scores the same as when measured from its preview.
+    let preview_edge = DerivedKind::Preview.long_edge();
+    let decode_edge = match (largest, measure) {
+        (None, false) => return Ok(None),
+        (largest, true) => largest.unwrap_or(0).max(preview_edge),
+        (Some(largest), false) => largest,
     };
     let mut ordered: Vec<_> = outputs.to_vec();
     ordered.sort_by_key(|(_, kind)| std::cmp::Reverse(kind.long_edge()));
 
-    // Orient once, then shrink step by step from the largest output down.
-    let mut image = apply_orientation(decode_scaled(source, largest)?, orientation);
+    // Orient once, then shrink step by step from the largest output down,
+    // measuring when the chain passes the proxy size.
+    let mut image = apply_orientation(decode_scaled(source, decode_edge)?, orientation);
+    if measure {
+        image = fit_long_edge(image, preview_edge);
+    }
+    let mut frame = None;
     for (destination, kind) in ordered {
+        if measure && frame.is_none() && kind.long_edge() < PROXY_LONG_EDGE {
+            image = fit_long_edge(image, PROXY_LONG_EDGE);
+            frame = analyze::quality::measure_frame(&image.to_rgb8());
+        }
         image = fit_long_edge(image, kind.long_edge());
         write_jpeg(&image, destination, kind.quality())?;
     }
-    Ok(())
+    if measure && frame.is_none() {
+        frame = analyze::measure(image);
+    }
+    Ok(frame)
 }
 
 fn write_jpeg(image: &DynamicImage, destination: &Path, quality: u8) -> Result<()> {
@@ -243,6 +289,37 @@ mod tests {
         let preview = ImageReader::open(&preview).unwrap().decode().unwrap();
         assert_eq!((thumb.width(), thumb.height()), (384, 512));
         assert_eq!((preview.width(), preview.height()), (1920, 2560));
+    }
+
+    #[test]
+    fn measuring_on_the_way_down_matches_measuring_the_preview() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("src.jpg");
+        RgbImage::from_fn(4000, 3000, |x, y| {
+            let value = if (x / 5 + y / 7) % 2 == 0 { 30 } else { 220 };
+            Rgb([value, value, (x % 256) as u8])
+        })
+        .save(&source)
+        .unwrap();
+        let (thumb, preview) = (dir.path().join("t.jpg"), dir.path().join("p.jpg"));
+        let frame = generate_and_measure(
+            &source,
+            &[
+                (&thumb, DerivedKind::Thumb),
+                (&preview, DerivedKind::Preview),
+            ],
+            1,
+        )
+        .unwrap();
+        assert!(thumb.exists() && preview.exists());
+        // From the cached preview (JPEG-compressed once more) the numbers
+        // stay close: within 5 %.
+        let again = analyze::measure_preview(&preview).unwrap();
+        assert!((again.peak - frame.peak).abs() <= frame.peak * 0.05);
+        assert!((again.whole - frame.whole).abs() <= frame.whole * 0.05);
+        // Without outputs the source is still measured at proxy size.
+        let alone = measure_source(&source, 1).unwrap();
+        assert!((alone.peak - frame.peak).abs() <= frame.peak * 0.05);
     }
 
     #[test]

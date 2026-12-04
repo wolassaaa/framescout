@@ -10,6 +10,7 @@ import {
   type ImportDone,
   type OpenedShoot,
   type Photo,
+  type Score,
   type Shoot
 } from "./api";
 import { CardImport } from "./components/CardImport";
@@ -21,7 +22,16 @@ import { Grid, type PointerIntent } from "./components/Grid";
 import { Inspector } from "./components/Inspector";
 import { Library } from "./components/Library";
 import { Loupe } from "./components/Loupe";
-import { defaultFilters, distinct, flagCounts, isFiltering, matches, visibleItems, type Filters } from "./lib/filters";
+import {
+  defaultFilters,
+  distinct,
+  flagCounts,
+  isFiltering,
+  matches,
+  qualityCounts,
+  visibleItems,
+  type Filters
+} from "./lib/filters";
 import { formatSpan } from "./lib/format";
 import { mergeArrivals } from "./lib/ingest";
 import {
@@ -38,6 +48,7 @@ import {
   type Marks
 } from "./lib/marks";
 import { moveCursor, type NavKey, type View } from "./lib/navigation";
+import { sharpestInBursts } from "./lib/sharpness";
 import { emptyFlipLog, flipTracker, parseFlipLog, parseFlipMark, summarize, type FlipLog, type FlipTracker } from "./lib/timing";
 import { warmFrames, type WarmFrames } from "./lib/warm";
 import { t } from "./strings";
@@ -135,15 +146,24 @@ export function App() {
   /** The shoot a card import fills opens by itself once, when its first photo lands. */
   const autoOpen = useRef(false);
   const gridShape = useRef({ columns: 1, pageRows: 1 });
-  const pending = useRef<{ thumbs: string[]; previews: Array<[string, string]>; frame: number | null }>({
+  const pending = useRef<{
+    thumbs: string[];
+    previews: Array<[string, string]>;
+    scores: Array<[string, Score]>;
+    frame: number | null;
+  }>({
     thumbs: [],
     previews: [],
+    scores: [],
     frame: null
   });
 
   const photos = useMemo(() => current?.photos ?? [], [current]);
   const items = useMemo(() => visibleItems(photos, filters), [photos, filters]);
   const counts = useMemo(() => flagCounts(photos), [photos]);
+  const quality = useMemo(() => qualityCounts(photos), [photos]);
+  const burstBest = useMemo(() => sharpestInBursts(photos), [photos]);
+  const sharpest = useMemo(() => new Set([...burstBest.values()].map((best) => best.id)), [burstBest]);
   const cameras = useMemo(() => distinct(photos, "camera"), [photos]);
   const lenses = useMemo(() => distinct(photos, "lens"), [photos]);
   const photoById = useMemo(() => new Map(photos.map((item) => [item.id, item])), [photos]);
@@ -367,6 +387,20 @@ export function App() {
         const entries = batch.previews.splice(0);
         setPreviews((previous) => new Map([...previous, ...entries]));
       }
+      if (batch.scores.length) {
+        const scores = new Map(batch.scores.splice(0));
+        setCurrent((opened) =>
+          opened && opened.photos.some((item) => scores.has(item.id))
+            ? {
+                ...opened,
+                photos: opened.photos.map((item) => {
+                  const score = scores.get(item.id);
+                  return score ? { ...item, score } : item;
+                })
+              }
+            : opened
+        );
+      }
     };
     const schedule = () => {
       if (pending.current.frame === null) pending.current.frame = requestAnimationFrame(flush);
@@ -375,6 +409,10 @@ export function App() {
       api.onDerived((event) => {
         if (event.kind === "thumb") pending.current.thumbs.push(event.photoId);
         else pending.current.previews.push([event.photoId, event.path]);
+        schedule();
+      }),
+      api.onScored((event) => {
+        pending.current.scores.push([event.photoId, event.score]);
         schedule();
       }),
       api.onCacheProgress(setProgress)
@@ -853,6 +891,7 @@ export function App() {
           <FilterBar
             filters={filters}
             counts={counts}
+            quality={quality}
             shown={items.length}
             cameras={cameras}
             lenses={lenses}
@@ -860,7 +899,7 @@ export function App() {
             selected={selection.size}
             autoAdvance={autoAdvance}
             onChange={setFilters}
-            onReset={() => setFilters((value) => ({ ...defaultFilters, stack: value.stack }))}
+            onReset={() => setFilters((value) => ({ ...defaultFilters, stack: value.stack, order: value.order }))}
             onAutoAdvance={setAutoAdvance}
             onClearSelection={() => setSelection(new Set())}
           />
@@ -898,6 +937,7 @@ export function App() {
                 selection={selection}
                 cellSize={cellSize}
                 isReady={isReady}
+                sharpest={sharpest}
                 onSelect={select}
                 onOpen={(index) => {
                   setCursor(index);
@@ -920,6 +960,7 @@ export function App() {
             {showInfo && (
               <Inspector
                 photo={photo}
+                best={photo ? burstBest.get(photo.burst) : undefined}
                 flips={flips.current && summarize(flips.current)}
                 onResetFlips={resetFlips}
                 onClose={() => setShowInfo(false)}

@@ -43,6 +43,26 @@ export interface Photo {
   width: number | null;
   height: number | null;
   orientation: number;
+  /** The quick sharpness pass; null until the photo has been measured. */
+  score: Score | null;
+}
+
+/** What the quick pass suggests. Only a suggestion: the flag is the decision. */
+export type Verdict = "keep" | "review" | "reject";
+export type Reason = "blurry" | "soft" | "underexposed" | "overexposed" | "panning-protected";
+
+export interface Score {
+  /** Sharpness of the sharpest part of the frame (Laplacian variance on a 1600-pixel proxy). */
+  sharpness: number;
+  /** Sharpness of the frame as a whole. */
+  whole: number;
+  verdict: Verdict;
+  reasons: Reason[];
+}
+
+export interface ScoredEvent {
+  photoId: string;
+  score: Score;
 }
 
 export interface OpenedShoot {
@@ -229,6 +249,7 @@ interface Backend {
   lastFinish(shootId: string): Promise<FinishSummary | null>;
   undoFinish(batchId: string): Promise<UndoReport>;
   onDerived(handler: (event: DerivedEvent) => void): Promise<UnlistenFn>;
+  onScored(handler: (event: ScoredEvent) => void): Promise<UnlistenFn>;
   onCacheProgress(handler: (event: CacheProgress) => void): Promise<UnlistenFn>;
   listCards(): Promise<Card[]>;
   cardFromFolder(path: string): Promise<Card>;
@@ -265,6 +286,7 @@ const desktopBackend: Backend = {
   lastFinish: (shootId) => invoke<FinishSummary | null>("last_finish", { shootId }),
   undoFinish: (batchId) => invoke<UndoReport>("undo_finish", { batchId }),
   onDerived: (handler) => listen<DerivedEvent>("derived", (event) => handler(event.payload)),
+  onScored: (handler) => listen<ScoredEvent>("scored", (event) => handler(event.payload)),
   onCacheProgress: (handler) => listen<CacheProgress>("cache-progress", (event) => handler(event.payload)),
   listCards: () => invoke<Card[]>("list_cards"),
   cardFromFolder: (path) => invoke<Card>("card_from_folder", { path }),
@@ -308,7 +330,11 @@ const demoManifest = (): Promise<DemoManifest> =>
       const marks = demoMarks();
       for (const [shootId, photos] of Object.entries(data.photos)) {
         data.photos[shootId] = assignBursts(
-          photos.map((photo) => ({ ...photo, ...(marks[photo.id] ?? { flag: 0, rating: 0, color: null }) }))
+          photos.map((photo) => ({
+            ...photo,
+            score: photo.score ?? null,
+            ...(marks[photo.id] ?? { flag: 0, rating: 0, color: null })
+          }))
         );
       }
       return data;
@@ -410,6 +436,7 @@ const demoBackend: Backend = {
     };
   },
   onDerived: async () => () => {},
+  onScored: async () => () => {},
   onCacheProgress: async () => () => {},
   listCards: async () => [],
   cardFromFolder: noCards,

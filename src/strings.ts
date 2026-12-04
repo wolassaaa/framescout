@@ -82,6 +82,14 @@ export const t = {
     anyLens: "所有镜头",
     shutter: { all: "所有快门", fast: "高速 ≤1/1000", mid: "1/1000–1/250", slow: "慢门 >1/250（追焦）" },
     iso: { all: "所有 ISO", low: "ISO ≤400", mid: "ISO 400–1600", high: "ISO >1600" },
+    quality: {
+      all: "清晰度：全部",
+      "hide-reject": "隐藏建议淘汰的",
+      review: "只看存疑的",
+      reject: "只看建议淘汰的"
+    },
+    qualityCount: (count: number) => ` (${count.toLocaleString()})`,
+    order: { time: "按时间", "soft-first": "最糊的在前", "sharp-first": "最清晰的在前" },
     stack: "叠放连拍",
     autoAdvance: "标记后下一张",
     reset: "清除筛选",
@@ -234,6 +242,25 @@ export const t = {
     busy: "另一张卡正在导入，完成后再试。"
   },
   stackOf: (count: number) => `${count} 张连拍`,
+  quality: {
+    title: "清晰度速检",
+    pending: "还在测量。缩略图生成时一起算，不用等。",
+    sharpness: "最清晰处",
+    whole: "整幅",
+    sharpest: "本组连拍里最清晰的一张",
+    ofBest: (share: number) => `是本组最清晰那张的 ${share}%`,
+    verdict: { keep: "看起来清楚", review: "建议看一眼", reject: "建议淘汰" },
+    reasons: {
+      blurry: "画面里没有清楚的地方：可能失焦或手抖",
+      soft: "最清楚的地方也偏软",
+      underexposed: "暗部大面积死黑",
+      overexposed: "亮部大面积过曝",
+      "panning-protected": "慢门（可能是追焦），偏软不算问题，不会建议淘汰"
+    } as Record<string, string>,
+    hint: "只是建议，照片怎么处理由你按 P / X 决定。保留过的照片不再提示。",
+    badge: { review: "存疑", reject: "失焦", sharpest: "最清晰" },
+    measured: (done: number, total: number) => `清晰度 ${done.toLocaleString()} / ${total.toLocaleString()}`
+  },
   error: "出错了",
   dismiss: "关闭"
 };

@@ -235,3 +235,28 @@ Checklist for the user (about fifteen minutes, needs a card):
 - `scripts\sandbox-install.ps1` opens the newest installer in Windows Sandbox, a clean Windows that is discarded on close; that is the M2 check "installs and runs on a clean Windows". Windows Sandbox is not turned on on this machine (Settings, Optional features, More Windows features, Windows Sandbox; needs a restart), so the check has not been done.
 
 Next: the step 3 and 4 checklists in the desktop window; then step 5 (focus and exposure, YOLOX).
+
+## Step 5, first part — the quick sharpness pass (2026-12-05)
+
+Built at the user's request before the subject detector: the GPU is not set up yet, and a pass on pixel maths gets through a whole shoot quickly, where YOLO goes frame by frame. EXIF stays what it was in step 2 (filters by camera, lens, shutter, ISO); the shutter speed is used here only to protect panning shots.
+
+Delivered:
+
+- Measures (`crates/core/src/analyze/quality.rs`). Laplacian variance (4-neighbour) on a 1600-pixel proxy, ported from v1's `quality.py` and checked against it (same values on a test pattern, whole frame and crop, from v1's Python). The quick pass takes the variance of the sharpest of about 200-pixel tiles (`peak`), so a sharp car on a blurred background counts as sharp, plus the whole frame's (`whole`) and the share of crushed shadows (≤5) and blown highlights (≥250). One pass over the pixels.
+- When. The cache job measures each photo while it makes its thumbnail and preview, from the same read of the source (`Library::prepare`): the preview-sized image is fitted to 1600 pixels and measured on the way down. A photo whose cache already exists is measured from its preview. Measures go into a new `measures` table (migration 4) keyed by the photo's cache key and `MEASURE_VERSION`, so each photo is measured once; suggestions are worked out from the stored measures each time photos load, so thresholds can change without measuring again. The window gets a `scored` event per photo; browsing never waits on it.
+- Suggestions (`analyze/policy.rs`, motorsport preset). Sharpest tile under 20: suggest rejecting (out of focus or shaken: nothing in the frame is sharp). Under 60: ask for a look. Slower than 1/250 s (possible panning): never suggested for rejection; under 20 only a look, 20–60 kept. Clipped shadows or highlights: a look, never a rejection on their own. Every suggestion carries its reasons.
+- Interface. A word on the frame's lower corner: 失焦 (suggested rejection), 存疑 (look), 最清晰 (the sharpest frame of its burst). A filter (hide suggested rejections, only questioned frames, only suggested rejections, with counts) and an order (time, softest first, sharpest first). A stacked burst is covered by its sharpest frame unless the person has kept, rated or rejected one. The inspector (`I`) shows the verdict, the two figures, the share of the burst's sharpest and the reasons in words. A frame kept by hand is never flagged or counted as questioned: the person has decided. Nothing is marked automatically; to act on the suggestions, filter, `Ctrl+A`, `X`, and `Ctrl+Z` takes it back.
+- `cargo run --release -p framescout-core --example sharpness_scan -- <folder> <output> [photos]` measures a folder (read only) and writes `scores.csv` and small copies of the frames at the low end, around each threshold and at the top, to check the thresholds by eye.
+
+Calibration, on the 480 demo previews from the R5 Mark II F1 shoot (3.13, 2560 pixels; the source drive was not connected): 23 ms per photo on all cores including decoding; sharpest-tile values p5 123, median 543, p95 1514. With 60/20: 476 kept, 4 to look at, none rejected. By eye: the four lowest (12–24) are focused on the fence, the car fully blurred; a sharp-haired spectator with a blurred car scored 21, which is why the rejection line stays at 20; at 1/160 a failed pan scored 40 and a good one 78. In the demo with bursts stacked, every cover changed to the frame the pass found sharpest.
+
+Checks: 78 Rust tests (65 before; 13 for this step: the v1 oracle, tiles, policy, storage and measuring once, measuring on the way down matching measuring the preview), 59 Vitest tests (6 for this step), clippy with warnings as errors, rustfmt. The interface was checked in the browser demo with the scores merged in from `sharpness_scan`.
+
+Not verified, and known limits:
+
+- The desktop window: the `scored` events and the stored measures were not seen in the app itself, only in tests and the demo.
+- Import speed with measuring: `bench_import` was not run again (the photo drive was not connected). Measuring adds a fit to 1600 pixels and one pass over it per photo on top of the preview.
+- Thresholds come from one shoot. The misses a sharpest-tile measure cannot see: a sharp background with the subject blurred (focus on the fence behind a sharp car would pass), and grain or busy texture scored as detail at high ISO. Both need the subject detector, which is the next part of step 5 (built behind the `detector` feature, off by default, not wired in).
+- S2 and Q1 (wrong rejections, recall of technical failures) need the person's own decisions on shoots A and B.
+
+Next: re-tune on the 800 GB library when it is connected and on shoots A and B; the evaluation tool; the detector once the GPU is set up.

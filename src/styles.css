@@ -779,6 +779,46 @@ input:focus-visible {
 .flips-figure.is-missed {
   color: var(--caution);
 }
+.quality {
+  padding-top: 14px;
+  border-top: 1px solid var(--rule);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.quality header {
+  font-size: 11px;
+  color: var(--paper-faint);
+}
+
+.quality p {
+  margin: 0;
+}
+
+.quality-verdict {
+  font-size: 13px;
+}
+
+.quality-verdict.is-keep {
+  color: var(--safe);
+}
+
+.quality-verdict.is-review {
+  color: var(--caution);
+}
+
+.quality-verdict.is-reject {
+  color: var(--label-red);
+}
+
+.quality-reasons {
+  margin: 0;
+  padding-left: 16px;
+  color: var(--paper-dim);
+}
 
 /* Key legend */
 .keys {
@@ -1000,6 +1040,29 @@ kbd {
 .stack-count::before {
   content: "▤ ";
   color: var(--paper-faint);
+}
+/* The quick sharpness pass: a small word on the frame's lower corner, never over the middle. */
+.quality-badge {
+  position: absolute;
+  left: 6px;
+  bottom: 6px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgb(13 12 11 / 0.78);
+  font-size: 10px;
+  pointer-events: auto;
+}
+
+.quality-badge.is-reject {
+  color: var(--label-red);
+}
+
+.quality-badge.is-review {
+  color: var(--caution);
+}
+
+.quality-badge.is-sharpest {
+  color: var(--safe);
 }
 
 .mark-summary {

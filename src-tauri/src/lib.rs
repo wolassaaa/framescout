@@ -1,5 +1,6 @@
 //! Tauri shell: thin commands over `framescout_core::Library`, plus a
-//! background job that fills the thumbnail and preview cache, a watcher that
+//! background job that fills the thumbnail and preview cache and measures
+//! each photo for the quick sharpness pass, a watcher that
 //! notices memory cards, and the card import job.
 
 use std::collections::HashSet;
@@ -8,6 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use framescout_core::analyze::Score;
 use framescout_core::ingest;
 use framescout_core::{
     Card, CopyPlan, CopyProgress, CopyReport, DerivedKind, FinishOptions, FinishPlan, FinishReport,
@@ -58,6 +60,13 @@ struct DerivedEvent {
     photo_id: String,
     kind: &'static str,
     path: String,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ScoredEvent {
+    photo_id: String,
+    score: Score,
 }
 
 #[derive(Clone, Serialize)]
@@ -419,21 +428,42 @@ fn watch_cards(app: AppHandle) {
     });
 }
 
+/// Makes a photo's thumbnail and preview and measures it for the quick pass
+/// (one read of the source), then tells the window: `derived` for each image
+/// and `scored` with the suggestion. A photo that cannot be measured (too
+/// small, say) still gets its images.
 fn derive_and_announce(app: &AppHandle, library: &Library, id: &str) {
-    match library.ensure_all(id) {
-        Ok((thumb, preview)) => {
-            for (kind, path) in [("thumb", thumb), ("preview", preview)] {
-                let _ = app.emit(
-                    "derived",
-                    DerivedEvent {
-                        photo_id: id.to_string(),
-                        kind,
-                        path: path.to_string_lossy().into_owned(),
-                    },
-                );
+    let (thumb, preview) = match library.prepare(id) {
+        Ok(prepared) => {
+            let _ = app.emit(
+                "scored",
+                ScoredEvent {
+                    photo_id: id.to_string(),
+                    score: prepared.score,
+                },
+            );
+            (prepared.thumb, prepared.preview)
+        }
+        Err(error) => {
+            eprintln!("measure {id}: {error:#}");
+            match library.ensure_all(id) {
+                Ok(paths) => paths,
+                Err(error) => {
+                    eprintln!("derive {id}: {error:#}");
+                    return;
+                }
             }
         }
-        Err(error) => eprintln!("derive {id}: {error:#}"),
+    };
+    for (kind, path) in [("thumb", thumb), ("preview", preview)] {
+        let _ = app.emit(
+            "derived",
+            DerivedEvent {
+                photo_id: id.to_string(),
+                kind,
+                path: path.to_string_lossy().into_owned(),
+            },
+        );
     }
 }
 
