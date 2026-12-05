@@ -11,7 +11,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use framescout_core::analyze::{Frame, Score, MOTORSPORT};
+use framescout_core::analyze::{Frame, Reason, Score, MOTORSPORT};
 use framescout_core::derive::measure_source;
 use framescout_core::meta::read_meta;
 use framescout_core::scan::scan_folder;
@@ -183,11 +183,12 @@ fn main() -> anyhow::Result<()> {
         count("Reject")
     );
 
-    let mut csv =
-        String::from("file,shutter,iso,peak,whole,shadow_clip,highlight_clip,verdict,reasons\n");
+    let mut csv = String::from(
+        "file,shutter,iso,peak,whole,shadow_clip,highlight_clip,crisp,verdict,reasons\n",
+    );
     for row in &rows {
         csv.push_str(&format!(
-            "{},{},{},{:.2},{:.2},{:.4},{:.4},{:?},{:?}\n",
+            "{},{},{},{:.2},{:.2},{:.4},{:.4},{:.1},{:?},{:?}\n",
             row.jpeg.display(),
             shutter(row.exposure_time),
             row.iso.map(|iso| iso.to_string()).unwrap_or_default(),
@@ -195,6 +196,7 @@ fn main() -> anyhow::Result<()> {
             row.frame.whole,
             row.frame.shadow_clip,
             row.frame.highlight_clip,
+            row.frame.crisp,
             row.score.verdict,
             row.score.reasons
         ));
@@ -219,6 +221,17 @@ fn main() -> anyhow::Result<()> {
             }
         });
     }
+    // Possible pans the pass asks about because nothing is sharp every way.
+    let smeared: Vec<&Row> = rows
+        .iter()
+        .filter(|row| row.score.reasons.contains(&Reason::Smeared))
+        .collect();
+    println!("possible pans asked about as smeared: {}", smeared.len());
+    smeared.par_iter().take(48).for_each(|row| {
+        if let Err(error) = keep_copy(row, &output, "e-smeared") {
+            eprintln!("copy {}: {error:#}", row.jpeg.display());
+        }
+    });
     println!(
         "scores.csv and copies to look at are in {}",
         output.display()

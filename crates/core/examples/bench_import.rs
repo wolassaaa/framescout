@@ -8,6 +8,12 @@ use framescout_core::{DerivedKind, Library};
 use rayon::prelude::*;
 
 fn main() -> anyhow::Result<()> {
+    // `FRAMESCOUT_JPEG=jpeg-decoder` compares against the decoder used
+    // before Windows' own.
+    if std::env::var("FRAMESCOUT_JPEG").is_ok_and(|value| value == "jpeg-decoder") {
+        framescout_core::derive::SYSTEM_DECODER.store(false, std::sync::atomic::Ordering::Relaxed);
+        println!("decoder: jpeg-decoder");
+    }
     let mut args = std::env::args().skip(1);
     let folder = args.next().expect("usage: bench_import <folder> [sample]");
     let sample: usize = args

@@ -5,7 +5,8 @@
 //! Without a subject detector the focus judgement rests on the sharpest part
 //! of the frame: if nothing anywhere is sharp, the photo is out of focus or
 //! shaken. Slow-shutter frames (possible panning) are never suggested for
-//! rejection.
+//! rejection; one whose sharpest part is sharp in one direction only (the
+//! car smeared along the pan) is asked about.
 
 use serde::{Deserialize, Serialize};
 
@@ -27,6 +28,9 @@ pub enum Reason {
     Blurry,
     /// The sharpest part is only moderately sharp.
     Soft,
+    /// Slow shutter, and nothing is sharp in every direction: the pan
+    /// probably did not hold the subject.
+    Smeared,
     Underexposed,
     Overexposed,
     /// Slow shutter: softness may be intended (panning), so not rejected.
@@ -47,6 +51,8 @@ pub struct Preset {
     pub highlight_clip_above: f64,
     /// Exposures longer than this (seconds) count as possible panning.
     pub panning_slower_than: f64,
+    /// A possible pan whose `crisp` is below this needs a look.
+    pub pan_crisp_below: f64,
 }
 
 /// Starting values, checked by eye on 480 frames of a Canon R5 Mark II F1
@@ -61,6 +67,12 @@ pub const MOTORSPORT: Preset = Preset {
     shadow_clip_above: 0.5,
     highlight_clip_above: 0.38,
     panning_slower_than: 1.0 / 250.0,
+    // On 461 frames slower than 1/250 from the 800 GB F1 library
+    // (`examples/profile_scan.rs`, 2026-12-06): 14 fell under 400, and 12 of
+    // them were smeared pans, empty track, a fence or a head in the way;
+    // good pans held 2,000 to 10,000. Between 400 and 1,000 good and bad
+    // mix (dark cars score low), so the line stays at 400 and only asks.
+    pan_crisp_below: 400.0,
 };
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -90,6 +102,10 @@ pub fn judge(frame: &Frame, exposure_time: Option<f64>, preset: &Preset) -> Judg
         reasons.push(Reason::Soft);
         raise(&mut verdict, Verdict::Review);
     }
+    if panning && frame.crisp < preset.pan_crisp_below && !reasons.contains(&Reason::Blurry) {
+        reasons.push(Reason::Smeared);
+        raise(&mut verdict, Verdict::Review);
+    }
     if panning && frame.peak < preset.review_below {
         reasons.push(Reason::PanningProtected);
     }
@@ -114,6 +130,7 @@ mod tests {
             peak,
             shadow_clip: 0.01,
             highlight_clip: 0.01,
+            crisp: 5000.0,
         }
     }
 
@@ -174,6 +191,34 @@ mod tests {
             (
                 Verdict::Review,
                 vec![Reason::Underexposed, Reason::Overexposed]
+            )
+        );
+    }
+
+    #[test]
+    fn a_pan_that_smeared_the_car_is_asked_about_never_rejected() {
+        let smeared = Frame {
+            crisp: 150.0,
+            ..frame(300.0)
+        };
+        assert_eq!(
+            judged(smeared, 1.0 / 80.0),
+            (Verdict::Review, vec![Reason::Smeared])
+        );
+        // A good pan: sharp every way at the car.
+        assert_eq!(judged(frame(300.0), 1.0 / 80.0), (Verdict::Keep, vec![]));
+        // At a fast shutter streaks are not a pan's: `crisp` is not used.
+        assert_eq!(judged(smeared, FAST), (Verdict::Keep, vec![]));
+        // Nothing sharp at all already says it.
+        let blurred = Frame {
+            crisp: 10.0,
+            ..frame(5.0)
+        };
+        assert_eq!(
+            judged(blurred, 1.0 / 80.0),
+            (
+                Verdict::Review,
+                vec![Reason::Blurry, Reason::PanningProtected]
             )
         );
     }

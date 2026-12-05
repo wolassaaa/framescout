@@ -6,9 +6,9 @@
 //! decode followed by a resize.
 
 use std::fs::{self, File};
-use std::io::{BufReader, BufWriter};
+use std::io::BufWriter;
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use anyhow::{bail, Context, Result};
 use image::codecs::jpeg::JpegEncoder;
@@ -79,6 +79,15 @@ pub fn measure_source(source: &Path, orientation: u16) -> Result<Frame> {
     generate_and_measure(source, &[], orientation)
 }
 
+/// The image the quick pass measures: `source` oriented, decoded at preview
+/// size and brought to proxy size the same way the cache job does.
+pub fn proxy_source(source: &Path, orientation: u16) -> Result<RgbImage> {
+    let preview_edge = DerivedKind::Preview.long_edge();
+    let image = apply_orientation(decode_scaled(source, preview_edge)?, orientation);
+    let image = fit_long_edge(fit_long_edge(image, preview_edge), PROXY_LONG_EDGE);
+    Ok(image.to_rgb8())
+}
+
 fn run(
     source: &Path,
     outputs: &[(&Path, DerivedKind)],
@@ -145,9 +154,19 @@ fn write_jpeg(image: &DynamicImage, destination: &Path, quality: u8) -> Result<(
     Ok(())
 }
 
+/// Whether Windows' own JPEG decoder (Windows Imaging Component) is tried
+/// first. On by default; benchmarks switch it off to compare.
+pub static SYSTEM_DECODER: AtomicBool = AtomicBool::new(true);
+
 fn decode_scaled(source: &Path, long_edge: u32) -> Result<DynamicImage> {
-    let file = File::open(source).with_context(|| format!("open {}", source.display()))?;
-    let mut decoder = jpeg_decoder::Decoder::new(BufReader::new(file));
+    let bytes = fs::read(source).with_context(|| format!("open {}", source.display()))?;
+    #[cfg(windows)]
+    if SYSTEM_DECODER.load(Ordering::Relaxed) {
+        if let Some(image) = crate::wic::decode_scaled(&bytes, long_edge) {
+            return Ok(DynamicImage::ImageRgb8(image));
+        }
+    }
+    let mut decoder = jpeg_decoder::Decoder::new(bytes.as_slice());
     decoder.read_info().context("read jpeg header")?;
     let info = decoder.info().context("jpeg header missing")?;
     let (width, height) = (u32::from(info.width), u32::from(info.height));
@@ -201,12 +220,41 @@ fn decode_scaled(source: &Path, long_edge: u32) -> Result<DynamicImage> {
     image.context("decoded buffer has the wrong size")
 }
 
-fn fit_long_edge(image: DynamicImage, long_edge: u32) -> DynamicImage {
-    if image.width().max(image.height()) <= long_edge {
+/// Shrinks `image` so its long edge is `long_edge` (never enlarges), with a
+/// triangle (bilinear) filter widened to the scale, as `image`'s Triangle
+/// resize does, but with SIMD: about ten times the speed.
+pub fn fit_long_edge(image: DynamicImage, long_edge: u32) -> DynamicImage {
+    let (width, height) = (image.width(), image.height());
+    if width.max(height) <= long_edge {
         return image;
     }
-    // Triangle is close to Lanczos at these ratios and much cheaper.
-    image.resize(long_edge, long_edge, FilterType::Triangle)
+    let scaled = |side: u32, long: u32| {
+        ((u64::from(side) * u64::from(long_edge) + u64::from(long) / 2) / u64::from(long)).max(1)
+            as u32
+    };
+    let (new_width, new_height) = if width >= height {
+        (long_edge, scaled(height, width))
+    } else {
+        (scaled(width, height), long_edge)
+    };
+    let options = fast_image_resize::ResizeOptions::new().resize_alg(
+        fast_image_resize::ResizeAlg::Convolution(fast_image_resize::FilterType::Bilinear),
+    );
+    let mut resizer = fast_image_resize::Resizer::new();
+    match image {
+        DynamicImage::ImageRgb8(_) | DynamicImage::ImageLuma8(_) => {
+            let mut resized = match image {
+                DynamicImage::ImageRgb8(_) => DynamicImage::new_rgb8(new_width, new_height),
+                _ => DynamicImage::new_luma8(new_width, new_height),
+            };
+            match resizer.resize(&image, &mut resized, &options) {
+                Ok(()) => resized,
+                // Not expected for these two pixel types; fall back rather than fail.
+                Err(_) => image.resize_exact(new_width, new_height, FilterType::Triangle),
+            }
+        }
+        other => other.resize_exact(new_width, new_height, FilterType::Triangle),
+    }
 }
 
 pub fn apply_orientation(image: DynamicImage, orientation: u16) -> DynamicImage {

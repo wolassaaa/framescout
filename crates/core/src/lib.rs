@@ -14,6 +14,8 @@ pub mod library;
 pub mod meta;
 pub mod recycle;
 pub mod scan;
+#[cfg(windows)]
+mod wic;
 pub mod xmp;
 
 pub use derive::DerivedKind;

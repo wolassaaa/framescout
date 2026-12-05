@@ -253,6 +253,7 @@ export const t = {
     reasons: {
       blurry: "画面里没有清楚的地方：可能失焦或手抖",
       soft: "最清楚的地方也偏软",
+      smeared: "慢门追焦可能没跟住：最清楚的地方也只在一个方向上清楚，像被拖出了线",
       underexposed: "暗部大面积死黑",
       overexposed: "亮部大面积过曝",
       "panning-protected": "慢门（可能是追焦），偏软不算问题，不会建议淘汰"

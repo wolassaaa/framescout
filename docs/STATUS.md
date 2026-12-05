@@ -260,3 +260,48 @@ Not verified, and known limits:
 - S2 and Q1 (wrong rejections, recall of technical failures) need the person's own decisions on shoots A and B.
 
 Next: re-tune on the 800 GB library when it is connected and on shoots A and B; the evaluation tool; the detector once the GPU is set up.
+
+## Step 5, research — what pixel maths can tell, on the card and faster (2026-12-06)
+
+Overnight work on the 800 GB library (`G:\f1`, R5 Mark II, three F1 days, read only) at the user's request: how far plain arithmetic on the pixels goes in judging what kind of photo a frame is and how good it is, with no vision model; shooting-style modes; the measures on the graphics card (RTX 5080); and speed. Nothing here is wired into the app yet except the faster resize. Experimental code is behind no feature unless noted and is not used by the interface.
+
+Delivered:
+
+- Profile (`analyze/profile.rs`). One pass over the 1600-pixel proxy gives: luminance percentiles, mean and log-average key; tone class (under-exposed, low key, normal, high key, over-exposed, flat); RMS contrast; noise (Immerkær, on the flatter half); colourfulness (Hasler–Süsstrunk), saturation and midtone colour cast; streaking of the soft half and of the sharpest tile (structure-tensor coherence) and its angle; `crisp`, the sharpness in the weakest direction at the best tile (Shi–Tomasi); where the sharpest tile is and how much of the frame is nearly as sharp; horizon tilt; a 64-bit difference hash. 34 ms per photo on one core.
+- Exposure against the shoot and a style (`analyze/exposure.rs`). Each frame's key is compared with the shoot's median key in stops, and a style (standard, low key, high key) sets how dark or bright a frame may be and how much may clip before it is noted. Low key accepts 2.5 stops under the shoot and no highlights above 0.35; high key the mirror. Notes only; not yet stored or shown.
+- Graphics card (`analyze/gpu.rs`, `gpu.wgsl`, feature `gpu`, off by default). A wgpu compute shader computes the sharpness tiles, the structure tensor and the luminance histogram, one workgroup per tile with the CPU's tile edges: the figures match the CPU's exactly (0.00 % difference on 50 photos). 3 ms per photo including upload and read-back, against 7.3 ms on all 16 CPU threads.
+- Speed. The preview and proxy resizes now use `fast_image_resize` (SIMD; bilinear convolution widened to the scale, as before): 387 → 27 ms per photo on one core. Sharpness figures move by at most 3.5 % (1.2 % on most). JPEGs are now decoded by Windows' own decoder (Windows Imaging Component, `src/wic.rs`), which shrinks while decoding; anything it does not return as plain 8-bit colour, or fails on, goes to `jpeg-decoder` as before. The file is read into memory first, so WIC never opens the source. Against `jpeg-decoder` on 30 photos: 307 → 250 ms on one core, pixels 0.2 levels apart on average, sharpness figures within 4.2 % (about 3 % lower across a shoot). `derive::SYSTEM_DECODER` switches it off; `FRAMESCOUT_JPEG=jpeg-decoder` does so for `bench_import`. The profile was made 1.5 times faster (no logarithm or square root per pixel, integer colour sums, the noise median from a sample, the hash from cell means).
+- Pans that did not hold the car (in the app). The quick pass now also measures `crisp` (`Frame::crisp`, the same figure as the profile's and the card's), stored with the measures (migration 5, `MEASURE_VERSION` 2, so every photo is measured once more, from its preview when there is one). A frame slower than 1/250 s whose `crisp` is under 400 gets "look" with the reason 慢门追焦可能没跟住 (`smeared`); it is still never suggested for rejection, and a frame with nothing sharp at all keeps its old reasons. Before, the panning protection kept these frames without a word. On the same 1,500 frames: 13 are asked about; by eye, at 1:2 crops where the thumbnail could not tell, 12 are smeared cars, an empty track, a pace car or a head in the way, and one (1/160) is soft with some streaking.
+- A small learned model (`analyze/learn.rs`): logistic regression on 16 measures (sharpness, share of the burst's best, crisp, streak, exposure against the shoot, clipping, contrast, colour, noise, shutter, ISO, burst size), trained by Newton's method with keeps and rejects weighted equally; each prediction lists the measures that pushed it most. `examples/cull_model.rs` trains it on decisions read from XMP ratings beside the photos and cross-validates by burst. There are no decisions yet to train on: `G:\f1` has no sidecars and the v1 library's 6,496 F1 photos are all unseen.
+- Research tools (read only): `profile_scan` (profile spreads and groups of extremes to look at), `dupes_scan` (near-duplicates and moving subjects on a contiguous run), `decode_probe` and `wic_probe` (decode and resize timing), `gpu_bench` (`--features gpu`), `cull_model`.
+
+Measured:
+
+| Measure | Before | Now |
+| --- | --- | --- |
+| Thumbnail + preview + measures per photo, all cores (`bench_import`, 50 photos on SSD) | 117–122 ms | 51–54 ms (63–68 with the SIMD resize alone) |
+| First preview, cold | 755–767 ms | 310–350 ms |
+| Read, decode to proxy and measure, all cores, 1,500 photos from `G:` (`sharpness_scan`) | 106 ms | 38 ms (58 with the SIMD resize alone) |
+| Decode to proxy, all cores (SSD) | 95 ms | 46 ms |
+| Profile, one core | 50 ms | 34 ms |
+
+Where the time goes now: Huffman decoding of a 45-megapixel JPEG costs about 190 ms per photo on one core whatever the DCT scale (jpeg-decoder 1/8: 195 ms; zune-jpeg, full size: 260 ms). The drive is not the limit: 500 photos (11.2 GB) were read and measured in 27 s, over 400 MB/s, so some of it came from the file cache.
+
+Findings on the library (1,500 frames spread over the three days, then 500 consecutive frames of 3.15):
+
+- Sharpest tile: p5 138, median 578, p95 2,024. With 60/20: 1,487 kept, 6 to look at, 5 rejected; the lowest are real failures. Two files are truncated (`1A0A1969 2.JPG`, `1A0A1988 2.JPG`).
+- Panning protection keeps failed pans too (1/60 and 1/80 frames with the car smeared). `crisp` separates them: good pans 6,800–10,000, failed pans, obstructed and empty frames 80–400. A black car lowers it, so it should be compared within a burst. `peak_streak` does not separate them.
+- Noise at 1600 pixels follows LED screens and textures, not ISO: sensor noise is averaged away by the downscale. A crop at full resolution would be needed; ISO stands in for now.
+- Tilt picks up the track's perspective lines: of no use for motorsport.
+- Tone: 1,423 normal, 59 high key, 12 low key (dark tarmac), 3 over-exposed, 1 flat. Median key 0.397.
+- Near-duplicates: inside a burst the hash distance to the previous frame has a median of 26 bits; across a burst boundary 31. Runs within 8 bits: 26 runs, 41 of 500 frames. By eye these are the same framing with the cars elsewhere, not duplicates: the moment differs, so they should be grouped, never set aside, and the sharpest tile of such a wide frame is the fence or the crowd.
+- Moving subject without a model (`dupes_scan`, one run of 500 frames from G:1.15): align the previous and next frames onto a frame (translation search, coarse at 1/4 then fine at 800 pixels; hand-held frames move up to 20 pixels, pans about 200), then look at 16-pixel blocks. With a still camera the subject is what changed both times; when the frame moved more than 40 pixels (a pan) it is instead what stayed put relative to the frame, among blocks with detail both ways (a straight rail looks the same slid along itself, so it cannot show it stayed). Touching blocks are grouped, groups under 3 blocks or softer on average than a fifth of the frame's finest block are dropped, and the sharpest group is the subject. Found in 158 of 381 inner frames (81 while panning). On the 82 frames checked by eye, 39 of 48 boxes sit on the cars (still camera and slow pans); the 9 wrong ones are near foreground, the tyre wall and a banner. Fast-shutter tracking shots mostly get no box: the background is as sharp as the car there, and nothing in the pixels tells them apart. In 10 of 30 same-framing runs the frame with the sharpest subject is not the frame with the sharpest tile.
+- GPU JPEG decoding: NVDEC does not decode JPEG; nvJPEG's hardware engine is documented for data-centre parts and reported on an RTX 5090 but not confirmed on the 5080; the libraries may be shipped with an app under the CUDA licence (Attachment A). Not tried: it needs the nvJPEG runtime, which is not installed here.
+
+Checks: 96 Rust tests in `framescout-core` pass, 1 ignored (19 new: profile 6, exposure 5, learned model 4, `crisp` 1, smeared pans 1, Windows decoder 2), plus the GPU agreement test with `--features gpu`, 59 Vitest tests, clippy with warnings as errors (also with `--features gpu`), rustfmt.
+
+Not verified, and open:
+
+- The app was not run; the faster resize, the Windows decoder and the smeared-pan reason are covered by tests, `bench_import` and `sharpness_scan` only (the reason's wording was seen in the browser demo). The Windows decoder runs on the job threads in a multithreaded COM apartment; a thread already in a single-threaded one keeps it. The 400 line comes from one library and was checked by eye on the 13 frames under it, not on the good pans above it beyond thumbnails.
+- The profile, exposure notes, the GPU path and the learned model are not stored or shown. The model has never seen a real decision.
+- The moving-subject method still boxes a near foreground or a banner now and then, says nothing on fast-shutter tracking shots, and was looked at on one run of 500 frames only. It is a research tool, not wired in.

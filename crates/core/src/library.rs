@@ -104,6 +104,11 @@ CREATE TABLE measures (
     highlight_clip REAL NOT NULL
 );
 "#,
+    // Sharpness in the weakest direction (measure version 2): tells a pan
+    // that held the car from one that smeared it.
+    r#"
+ALTER TABLE measures ADD COLUMN crisp REAL NOT NULL DEFAULT 0;
+"#,
 ];
 
 /// Colour labels, matching Lightroom's names so they can be written to XMP.
@@ -383,7 +388,7 @@ impl Library {
         let mut statement = db.prepare(
             "SELECT photos.id, shoot_id, jpeg_path, raw_path, file_size, photos.derive_key, captured_at, camera, lens,
                     focal_length, exposure_time, aperture, iso, width, height, orientation,
-                    flag, rating, color, m.peak, m.whole, m.shadow_clip, m.highlight_clip
+                    flag, rating, color, m.peak, m.whole, m.shadow_clip, m.highlight_clip, m.crisp
              FROM photos
              LEFT JOIN measures m ON m.photo_id = photos.id
                 AND m.derive_key = photos.derive_key AND m.version = ?2
@@ -400,6 +405,7 @@ impl Library {
                     whole: row.get(20)?,
                     shadow_clip: row.get(21)?,
                     highlight_clip: row.get(22)?,
+                    crisp: row.get(23)?,
                 }),
                 None => None,
             };
@@ -534,7 +540,7 @@ impl Library {
             .db()
             .query_row(
                 "SELECT p.jpeg_path, p.derive_key, p.orientation, p.exposure_time,
-                        m.peak, m.whole, m.shadow_clip, m.highlight_clip
+                        m.peak, m.whole, m.shadow_clip, m.highlight_clip, m.crisp
                  FROM photos p LEFT JOIN measures m ON m.photo_id = p.id
                     AND m.derive_key = p.derive_key AND m.version = ?2
                  WHERE p.id = ?1",
@@ -546,6 +552,7 @@ impl Library {
                             whole: row.get(5)?,
                             shadow_clip: row.get(6)?,
                             highlight_clip: row.get(7)?,
+                            crisp: row.get(8)?,
                         }),
                         None => None,
                     };
@@ -579,11 +586,12 @@ impl Library {
                     derive::generate_and_measure(source, &missing, orientation)?
                 };
                 self.db().execute(
-                    "INSERT INTO measures (photo_id, derive_key, version, peak, whole, shadow_clip, highlight_clip)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                    "INSERT INTO measures (photo_id, derive_key, version, peak, whole, shadow_clip, highlight_clip, crisp)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
                      ON CONFLICT(photo_id) DO UPDATE SET derive_key = excluded.derive_key,
                         version = excluded.version, peak = excluded.peak, whole = excluded.whole,
-                        shadow_clip = excluded.shadow_clip, highlight_clip = excluded.highlight_clip",
+                        shadow_clip = excluded.shadow_clip, highlight_clip = excluded.highlight_clip,
+                        crisp = excluded.crisp",
                     params![
                         photo_id,
                         derive_key,
@@ -591,7 +599,8 @@ impl Library {
                         frame.peak,
                         frame.whole,
                         frame.shadow_clip,
-                        frame.highlight_clip
+                        frame.highlight_clip,
+                        frame.crisp
                     ],
                 )?;
                 frame

@@ -9,13 +9,17 @@
 
 #[cfg(feature = "detector")]
 pub mod detect;
+pub mod exposure;
+#[cfg(feature = "gpu")]
+pub mod gpu;
+pub mod learn;
 pub mod policy;
+pub mod profile;
 pub mod quality;
 
 use std::path::Path;
 
 use anyhow::{Context, Result};
-use image::imageops::FilterType;
 use image::DynamicImage;
 use serde::Serialize;
 
@@ -24,7 +28,8 @@ pub use quality::{Frame, PROXY_LONG_EDGE};
 
 /// Bumped whenever the measures change, so stored ones are taken again.
 /// Thresholds can change freely: verdicts are worked out when photos load.
-pub const MEASURE_VERSION: u32 = 1;
+/// 2: `crisp` added, and the proxy made with the SIMD resize.
+pub const MEASURE_VERSION: u32 = 2;
 
 /// One photo's quick-pass result, as the interface shows it.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -62,12 +67,9 @@ pub fn measure_preview(preview: &Path) -> Result<Frame> {
 }
 
 /// Fits an image into the proxy size the thresholds are tuned on, with the
-/// same filter the preview chain uses.
+/// same resize the preview chain uses.
 pub fn proxy(image: DynamicImage) -> DynamicImage {
-    if image.width().max(image.height()) <= PROXY_LONG_EDGE {
-        return image;
-    }
-    image.resize(PROXY_LONG_EDGE, PROXY_LONG_EDGE, FilterType::Triangle)
+    crate::derive::fit_long_edge(image, PROXY_LONG_EDGE)
 }
 
 #[cfg(test)]
@@ -90,6 +92,7 @@ mod tests {
             peak: 4.0,
             shadow_clip: 0.0,
             highlight_clip: 0.0,
+            crisp: 0.0,
         };
         let score = Score::new(&frame, Some(0.001), &MOTORSPORT);
         assert_eq!(score.verdict, Verdict::Reject);

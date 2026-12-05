@@ -39,6 +39,13 @@ pub struct Frame {
     pub peak: f64,
     pub shadow_clip: f64,
     pub highlight_clip: f64,
+    /// Sharpness in the weakest direction at the best tile: the smaller
+    /// eigenvalue of a tile's Sobel structure tensor per pixel (Shi and
+    /// Tomasi's corner strength), on Rec. 709 luminance. Motion blur leaves
+    /// edges along one direction only and this near zero, so it tells a pan
+    /// that held the car (thousands) from one that smeared it (hundreds),
+    /// which `peak` cannot: the streaks are sharp across.
+    pub crisp: f64,
 }
 
 /// Tiles are about this many proxy pixels on a side: 8 × 5 on a 3:2 frame.
@@ -52,24 +59,59 @@ pub fn measure_frame(image: &RgbImage) -> Option<Frame> {
         return None;
     }
     let gray = luminance(image);
-    let at = |x: u32, y: u32| f64::from(gray[(y * width + x) as usize]);
+    // Rec. 709 luminance for the gradients, as `profile` and the card use.
+    let luma: Vec<f32> = image
+        .pixels()
+        .map(|pixel| {
+            let [r, g, b] = pixel.0;
+            0.2126 * f32::from(r) + 0.7152 * f32::from(g) + 0.0722 * f32::from(b)
+        })
+        .collect();
+    let w = width as usize;
     let columns = (width as f32 / TILE as f32).round().max(1.0) as u32;
     let rows = (height as f32 / TILE as f32).round().max(1.0) as u32;
-    // Per tile: count, sum and sum of squares of the Laplacian.
+    let tile_of: Vec<usize> = (0..width)
+        .map(|x| (x * columns / width).min(columns - 1) as usize)
+        .collect();
+    // Per tile: count, sum and sum of squares of the Laplacian, then the
+    // structure tensor (gx², gy², gx·gy).
     let mut tiles = vec![(0u32, 0.0f64, 0.0f64); (columns * rows) as usize];
+    let mut tensors = vec![[0.0f64; 3]; (columns * rows) as usize];
     let (mut sum, mut squares) = (0.0, 0.0);
-    for y in 1..height - 1 {
-        let row = (y * rows / height).min(rows - 1);
-        for x in 1..width - 1 {
-            let laplacian =
-                at(x, y - 1) + at(x, y + 1) + at(x - 1, y) + at(x + 1, y) - 4.0 * at(x, y);
+    for y in 1..height as usize - 1 {
+        let row = (y as u32 * rows / height).min(rows - 1) as usize * columns as usize;
+        let (above, here, below) = (
+            &gray[(y - 1) * w..y * w],
+            &gray[y * w..(y + 1) * w],
+            &gray[(y + 1) * w..(y + 2) * w],
+        );
+        let (up, middle, down) = (
+            &luma[(y - 1) * w..y * w],
+            &luma[y * w..(y + 1) * w],
+            &luma[(y + 1) * w..(y + 2) * w],
+        );
+        for x in 1..w - 1 {
+            let laplacian = f64::from(above[x])
+                + f64::from(below[x])
+                + f64::from(here[x - 1])
+                + f64::from(here[x + 1])
+                - 4.0 * f64::from(here[x]);
             sum += laplacian;
             squares += laplacian * laplacian;
-            let column = (x * columns / width).min(columns - 1);
-            let tile = &mut tiles[(row * columns + column) as usize];
+            let index = row + tile_of[x];
+            let tile = &mut tiles[index];
             tile.0 += 1;
             tile.1 += laplacian;
             tile.2 += laplacian * laplacian;
+            let gx = (up[x + 1] + 2.0 * middle[x + 1] + down[x + 1])
+                - (up[x - 1] + 2.0 * middle[x - 1] + down[x - 1]);
+            let gy =
+                (down[x - 1] + 2.0 * down[x] + down[x + 1]) - (up[x - 1] + 2.0 * up[x] + up[x + 1]);
+            let (gx, gy) = (f64::from(gx), f64::from(gy));
+            let tensor = &mut tensors[index];
+            tensor[0] += gx * gx;
+            tensor[1] += gy * gy;
+            tensor[2] += gx * gy;
         }
     }
     let variance = |count: f64, sum: f64, squares: f64| {
@@ -82,8 +124,18 @@ pub fn measure_frame(image: &RgbImage) -> Option<Frame> {
         .filter(|tile| tile.0 > 0)
         .map(|tile| variance(f64::from(tile.0), tile.1, tile.2))
         .fold(0.0, f64::max);
+    let crisp = tiles
+        .iter()
+        .zip(&tensors)
+        .filter(|(tile, _)| tile.0 > 0)
+        .map(|(tile, [xx, yy, xy])| {
+            let spread = ((xx - yy) * (xx - yy) + 4.0 * xy * xy).sqrt();
+            ((xx + yy - spread) / 2.0).max(0.0) / f64::from(tile.0)
+        })
+        .fold(0.0, f64::max);
     let count = gray.len() as f64;
     Some(Frame {
+        crisp,
         whole: variance(inner, sum, squares),
         peak,
         shadow_clip: gray.iter().filter(|value| **value <= 5.0).count() as f64 / count,
@@ -274,5 +326,33 @@ mod tests {
                 < measure(&sharp).unwrap().laplacian_variance / 4.0
         );
         assert_eq!(measure(&RgbImage::new(2, 10)), None);
+    }
+
+    #[test]
+    fn crisp_tells_sharp_every_way_from_sharp_one_way_and_matches_the_profile() {
+        // Squares: edges both ways. Stripes: edges one way only, like a car
+        // smeared along a pan, and just as sharp across.
+        let squares = RgbImage::from_fn(400, 300, |x, y| {
+            let on = (x / 8 + y / 8) % 2 == 0;
+            image::Rgb(if on { [220, 220, 220] } else { [30, 30, 30] })
+        });
+        let stripes = RgbImage::from_fn(400, 300, |_, y| {
+            let on = (y / 8) % 2 == 0;
+            image::Rgb(if on { [220, 220, 220] } else { [30, 30, 30] })
+        });
+        let (sharp, smeared) = (
+            measure_frame(&squares).unwrap(),
+            measure_frame(&stripes).unwrap(),
+        );
+        assert!(sharp.crisp > 1000.0, "{}", sharp.crisp);
+        assert!(smeared.crisp < 1.0, "{}", smeared.crisp);
+        assert!(
+            smeared.peak > 1000.0,
+            "the sharpest tile alone cannot tell them apart"
+        );
+        for image in [&squares, &stripes] {
+            let profiled = super::super::profile::profile(image).unwrap().crisp;
+            assert_eq!(measure_frame(image).unwrap().crisp, profiled);
+        }
     }
 }

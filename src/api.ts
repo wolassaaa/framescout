@@ -49,7 +49,13 @@ export interface Photo {
 
 /** What the quick pass suggests. Only a suggestion: the flag is the decision. */
 export type Verdict = "keep" | "review" | "reject";
-export type Reason = "blurry" | "soft" | "underexposed" | "overexposed" | "panning-protected";
+export type Reason =
+  | "blurry"
+  | "soft"
+  | "smeared"
+  | "underexposed"
+  | "overexposed"
+  | "panning-protected";
 
 export interface Score {
   /** Sharpness of the sharpest part of the frame (Laplacian variance on a 1600-pixel proxy). */
