@@ -54,6 +54,22 @@ cargo run --release -p framescout-core --example sharpness_scan -- "D:\Photos\�
 - 慢门（慢于 1/250 秒，可能是追焦）不会被建议淘汰。如果连最清楚的地方也只在一个方向上清楚（车被拖出了线，追焦没跟住），会标`存疑`请你看一眼。
 - 只是建议，不会自动打标。你保留过的照片不再提示。要批量处理，先筛出来，`Ctrl+A` 全选，按 `X`，`Ctrl+Z` 可以撤销。
 
+## 显卡解码（可选，NVIDIA）
+
+有 NVIDIA 显卡时，后台生成缩略图和预览可以交给显卡上的 JPEG 硬件引擎，CPU 基本空出来。从 G: 读 400 张照片实测：每张 42 ms（之前 46 ms），整个进程占用的 CPU 时间从 212 秒降到 67 秒。生成的缩略图、预览和测出的清晰度和原来一致。
+
+- 需要 `cudart64_12.dll` 和 `nvjpeg64_12.dll`，程序运行时才加载，编译时不需要。程序按这个顺序找：环境变量 `FRAMESCOUT_NVJPEG_DIR` 指的文件夹、程序所在的文件夹、程序文件夹下的 `nvjpeg\`。找不到、显卡没有 JPEG 引擎、或者遇到它解不了的文件（渐进式、灰度），会自动改用 Windows 自带的解码器。
+- 单张视图里正在等的那张预览始终用 CPU 解，不会排在后台任务后面。
+- 这两个文件来自 NVIDIA 在 PyPI 上发布的 `nvidia-cuda-runtime-cu12` 和 `nvidia-nvjpeg-cu12`。现在还没打进安装包：这个 12.x 包自带的许可证只把 Linux 版 nvJPEG 列为可分发；NVIDIA 官网当前的 CUDA 许可证（13.5 版）把 Windows 的 `nvjpeg.dll` 也列进去了，所以真要随安装包分发，应该用 CUDA 13 版。
+
+测速对比：
+
+```bash
+cargo run --release -p framescout-core --example wic_probe -- "D:\Photos\某次拍摄" 40
+set FRAMESCOUT_JPEG=gpu
+cargo run --release -p framescout-core --example bench_import -- "D:\Photos\某次拍摄" 400
+```
+
 ## 安装包
 
 ```bash

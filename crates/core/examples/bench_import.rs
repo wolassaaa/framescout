@@ -9,10 +9,27 @@ use rayon::prelude::*;
 
 fn main() -> anyhow::Result<()> {
     // `FRAMESCOUT_JPEG=jpeg-decoder` compares against the decoder used
-    // before Windows' own.
-    if std::env::var("FRAMESCOUT_JPEG").is_ok_and(|value| value == "jpeg-decoder") {
-        framescout_core::derive::SYSTEM_DECODER.store(false, std::sync::atomic::Ordering::Relaxed);
-        println!("decoder: jpeg-decoder");
+    // before Windows' own; `FRAMESCOUT_JPEG=gpu` lets the worker threads
+    // decode on the graphics card's JPEG engine (needs nvJPEG, see
+    // `nvjpeg.rs`), as the app's background jobs do.
+    match std::env::var("FRAMESCOUT_JPEG").as_deref() {
+        Ok("jpeg-decoder") => {
+            framescout_core::derive::SYSTEM_DECODER
+                .store(false, std::sync::atomic::Ordering::Relaxed);
+            println!("decoder: jpeg-decoder");
+        }
+        #[cfg(windows)]
+        Ok("gpu") => {
+            rayon::ThreadPoolBuilder::new()
+                .start_handler(|_| framescout_core::nvjpeg::set_gpu_decoding(true))
+                .build_global()?;
+            println!(
+                "decoder: {}",
+                framescout_core::nvjpeg::describe()
+                    .unwrap_or_else(|| "graphics card unavailable, Windows' own".into())
+            );
+        }
+        _ => {}
     }
     let mut args = std::env::args().skip(1);
     let folder = args.next().expect("usage: bench_import <folder> [sample]");

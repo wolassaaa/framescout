@@ -161,6 +161,10 @@ pub static SYSTEM_DECODER: AtomicBool = AtomicBool::new(true);
 fn decode_scaled(source: &Path, long_edge: u32) -> Result<DynamicImage> {
     let bytes = fs::read(source).with_context(|| format!("open {}", source.display()))?;
     #[cfg(windows)]
+    if let Some(image) = crate::nvjpeg::decode_scaled(&bytes, long_edge) {
+        return Ok(DynamicImage::ImageRgb8(image));
+    }
+    #[cfg(windows)]
     if SYSTEM_DECODER.load(Ordering::Relaxed) {
         if let Some(image) = crate::wic::decode_scaled(&bytes, long_edge) {
             return Ok(DynamicImage::ImageRgb8(image));

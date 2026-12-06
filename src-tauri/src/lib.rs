@@ -530,6 +530,14 @@ pub fn run() {
             let pool = rayon::ThreadPoolBuilder::new()
                 .num_threads(threads)
                 .thread_name(|index| format!("framescout-cache-{index}"))
+                // Background jobs decode on the graphics card's JPEG engine
+                // when nvJPEG is present, leaving the CPU free; a preview the
+                // loupe is waiting for stays on the CPU and never queues
+                // behind them.
+                .start_handler(|_| {
+                    #[cfg(windows)]
+                    framescout_core::nvjpeg::set_gpu_decoding(true);
+                })
                 .build()?;
             app.manage(AppState {
                 library: Arc::new(library),

@@ -1113,6 +1113,7 @@ dependencies = [
  "image",
  "jpeg-decoder",
  "kamadak-exif",
+ "libloading 0.8.9",
  "ort",
  "pollster",
  "rayon",

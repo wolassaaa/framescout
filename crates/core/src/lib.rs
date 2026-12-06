@@ -12,6 +12,8 @@ pub mod formats;
 pub mod ingest;
 pub mod library;
 pub mod meta;
+#[cfg(windows)]
+pub mod nvjpeg;
 pub mod recycle;
 pub mod scan;
 #[cfg(windows)]
