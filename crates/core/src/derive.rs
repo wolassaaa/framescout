@@ -88,6 +88,13 @@ pub fn proxy_source(source: &Path, orientation: u16) -> Result<RgbImage> {
     Ok(image.to_rgb8())
 }
 
+/// The camera JPEG decoded at up to `long_edge` pixels (the decoders' DCT
+/// scaling picks the nearest size at least that long) and turned upright: for
+/// looking closely at part of a frame, such as the subject's box.
+pub fn zoom_source(source: &Path, orientation: u16, long_edge: u32) -> Result<RgbImage> {
+    Ok(apply_orientation(decode_scaled(source, long_edge)?, orientation).to_rgb8())
+}
+
 fn run(
     source: &Path,
     outputs: &[(&Path, DerivedKind)],

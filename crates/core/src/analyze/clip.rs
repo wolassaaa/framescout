@@ -1,0 +1,212 @@
+//! A learned judgement of whether the subject is sharp, from CLIP: the
+//! close look at the subject is compared with pairs of opposite captions
+//! ("a sharp photo of a racing car" against "a blurry photo of a racing
+//! car"), as CLIP-IQA (Wang et al., 2023) judges image quality without
+//! training. Unlike the pixel measures it is not fooled by a sharp fence in
+//! front of a blurred car, nor by a smooth livery with few edges.
+//!
+//! The model is OpenAI's CLIP ViT-B/16 (MIT-licensed code and weights) in
+//! Xenova's ONNX export, as two files: `vision_model.onnx` and
+//! `text_model.onnx`. The captions are fixed, so their CLIP token ids are
+//! written out here; the text model runs once, when the judge is loaded.
+//!
+//! CLIP sees 224 × 224 pixels, too few for a whole car to show its blur, so
+//! the close look is cut into square windows across the car (about 448
+//! pixels of a 4096-pixel decode each, halved), and the sharpest window
+//! counts: a car in focus is sharp somewhere, even if its wheels are not.
+
+use std::path::Path;
+use std::sync::Mutex;
+
+use anyhow::{anyhow, Context, Result};
+use image::imageops::FilterType;
+use image::RgbImage;
+use ort::session::Session;
+use ort::value::Tensor;
+
+use super::detect::{environment, open_session};
+
+const SIDE: u32 = 224;
+const MEAN: [f32; 3] = [0.481_454_7, 0.457_827_5, 0.408_210_7];
+const STD: [f32; 3] = [0.268_629_5, 0.261_302_6, 0.275_777_1];
+/// CLIP's learned temperature: cosine similarities are multiplied by 100.
+const SCALE: f32 = 100.0;
+/// Longest caption, in tokens, start and end included.
+const TOKENS: usize = 12;
+/// Window side on the close look before it is shrunk to `SIDE`.
+const WINDOW: u32 = 448;
+const MAX_WINDOWS: usize = 6;
+
+/// Pairs of (good, bad) captions as CLIP token ids.
+const PAIRS: [(&[i64], &[i64]); 3] = [
+    (
+        // "a sharp photo of a racing car"
+        &[49406, 320, 8157, 1125, 539, 320, 3699, 1615, 49407],
+        // "a blurry photo of a racing car"
+        &[49406, 320, 21977, 1125, 539, 320, 3699, 1615, 49407],
+    ),
+    (
+        // "a photo of a racing car in focus"
+        &[49406, 320, 1125, 539, 320, 3699, 1615, 530, 4353, 49407],
+        // "a photo of a racing car out of focus"
+        &[
+            49406, 320, 1125, 539, 320, 3699, 1615, 620, 539, 4353, 49407,
+        ],
+    ),
+    (
+        // "a clear photo of a racing car"
+        &[49406, 320, 3143, 1125, 539, 320, 3699, 1615, 49407],
+        // "a photo of a racing car with motion blur"
+        &[
+            49406, 320, 1125, 539, 320, 3699, 1615, 593, 7860, 27976, 49407,
+        ],
+    ),
+];
+
+/// What CLIP made of a close look.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Verdict {
+    /// Chance the sharpest window is sharp rather than blurred, 0 to 1,
+    /// averaged over the caption pairs.
+    pub sharp: f32,
+    /// The same, averaged over all windows: how much of the car is sharp.
+    pub mean: f32,
+    pub windows: usize,
+}
+
+pub struct Clip {
+    vision: Mutex<Session>,
+    /// Unit-length text embeddings, good then bad, per pair.
+    captions: Vec<(Vec<f32>, Vec<f32>)>,
+    pub device: &'static str,
+}
+
+fn unit(mut v: Vec<f32>) -> Vec<f32> {
+    let length = v.iter().map(|x| x * x).sum::<f32>().sqrt().max(1e-12);
+    v.iter_mut().for_each(|x| *x /= length);
+    v
+}
+
+impl Clip {
+    /// Loads `vision_model.onnx` and `text_model.onnx` from `folder` and
+    /// embeds the captions.
+    pub fn load(folder: &Path) -> Result<Self> {
+        let environment = environment()?;
+        let (mut text, _) = open_session(&environment, &folder.join("text_model.onnx"))?;
+        let (vision, device) = open_session(&environment, &folder.join("vision_model.onnx"))?;
+
+        // Padded with the end token, as CLIP's tokenizer does; the text
+        // model reads the first end token.
+        let captions: Vec<&[i64]> = PAIRS.iter().flat_map(|(a, b)| [*a, *b]).collect();
+        let mut ids = vec![49407i64; captions.len() * TOKENS];
+        let mut mask = vec![0i64; captions.len() * TOKENS];
+        for (row, caption) in captions.iter().enumerate() {
+            for (position, token) in caption.iter().enumerate() {
+                ids[row * TOKENS + position] = *token;
+                mask[row * TOKENS + position] = 1;
+            }
+        }
+        let wants_mask = text.inputs().iter().any(|i| i.name() == "attention_mask");
+        let ids = Tensor::from_array(([captions.len(), TOKENS], ids))?;
+        let outputs = if wants_mask {
+            let mask = Tensor::from_array(([captions.len(), TOKENS], mask))?;
+            text.run(ort::inputs!["input_ids" => ids, "attention_mask" => mask])?
+        } else {
+            text.run(ort::inputs!["input_ids" => ids])?
+        };
+        let (shape, values) = outputs["text_embeds"].try_extract_tensor::<f32>()?;
+        let width = *shape.last().context("text embeddings have no shape")? as usize;
+        if values.len() != captions.len() * width {
+            return Err(anyhow!("unexpected CLIP text output shape {shape:?}"));
+        }
+        let embeds: Vec<Vec<f32>> = values.chunks(width).map(|c| unit(c.to_vec())).collect();
+        let captions = embeds
+            .chunks(2)
+            .map(|pair| (pair[0].clone(), pair[1].clone()))
+            .collect();
+        Ok(Self {
+            vision: Mutex::new(vision),
+            captions,
+            device,
+        })
+    }
+
+    /// Judges a close look at the subject (pixels of a large decode, before
+    /// any shrinking). `None` when it is under 32 pixels on a side.
+    pub fn judge(&self, close: &RgbImage) -> Result<Option<Verdict>> {
+        let (width, height) = close.dimensions();
+        if width < 32 || height < 32 {
+            return Ok(None);
+        }
+        let side = WINDOW.min(width).min(height);
+        // Windows along the long side, spread evenly, overlapping.
+        let starts = |length: u32| -> Vec<u32> {
+            let count = (length.div_ceil(side) as usize).clamp(1, MAX_WINDOWS);
+            if count == 1 {
+                return vec![(length - side) / 2];
+            }
+            (0..count)
+                .map(|i| ((length - side) as usize * i / (count - 1)) as u32)
+                .collect()
+        };
+        let mut corners = Vec::new();
+        if width >= height {
+            let top = (height - side) / 2;
+            corners.extend(starts(width).into_iter().map(|left| (left, top)));
+        } else {
+            let left = (width - side) / 2;
+            corners.extend(starts(height).into_iter().map(|top| (left, top)));
+        }
+
+        let plane = (SIDE * SIDE) as usize;
+        let mut pixels = vec![0.0f32; corners.len() * 3 * plane];
+        for (n, (left, top)) in corners.iter().enumerate() {
+            let window = image::imageops::crop_imm(close, *left, *top, side, side).to_image();
+            let window = image::imageops::resize(&window, SIDE, SIDE, FilterType::CatmullRom);
+            let base = n * 3 * plane;
+            for (x, y, pixel) in window.enumerate_pixels() {
+                let index = (y * SIDE + x) as usize;
+                for channel in 0..3 {
+                    pixels[base + channel * plane + index] =
+                        (f32::from(pixel[channel]) / 255.0 - MEAN[channel]) / STD[channel];
+                }
+            }
+        }
+        let count = corners.len();
+        let input = Tensor::from_array(([count, 3, SIDE as usize, SIDE as usize], pixels))?;
+        let mut vision = self
+            .vision
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let outputs = vision.run(ort::inputs!["pixel_values" => input])?;
+        let (shape, values) = outputs["image_embeds"].try_extract_tensor::<f32>()?;
+        let dims = *shape.last().context("image embeddings have no shape")? as usize;
+        if values.len() != count * dims {
+            return Err(anyhow!("unexpected CLIP image output shape {shape:?}"));
+        }
+        let images: Vec<Vec<f32>> = values.chunks(dims).map(|c| unit(c.to_vec())).collect();
+        drop(outputs);
+        drop(vision);
+
+        let dot = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(x, y)| x * y).sum::<f32>();
+        let per_window: Vec<f32> = images
+            .iter()
+            .map(|image| {
+                let sum: f32 = self
+                    .captions
+                    .iter()
+                    .map(|(good, bad)| {
+                        let (g, b) = (SCALE * dot(image, good), SCALE * dot(image, bad));
+                        1.0 / (1.0 + (b - g).exp())
+                    })
+                    .sum();
+                sum / self.captions.len() as f32
+            })
+            .collect();
+        Ok(Some(Verdict {
+            sharp: per_window.iter().copied().fold(0.0, f32::max),
+            mean: per_window.iter().sum::<f32>() / count as f32,
+            windows: count,
+        }))
+    }
+}

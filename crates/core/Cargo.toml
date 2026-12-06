@@ -62,3 +62,7 @@ tempfile = "3"
 [[example]]
 name = "gpu_bench"
 required-features = ["gpu"]
+
+[[example]]
+name = "subject_scan"
+required-features = ["detector"]

@@ -8,14 +8,19 @@
 //! with the `detector` feature; the quick pass does not need it.
 
 #[cfg(feature = "detector")]
+pub mod clip;
+#[cfg(feature = "detector")]
 pub mod detect;
 pub mod exposure;
 #[cfg(feature = "gpu")]
 pub mod gpu;
 pub mod learn;
+#[cfg(feature = "detector")]
+pub mod owl;
 pub mod policy;
 pub mod profile;
 pub mod quality;
+pub mod scorecard;
 
 use std::path::Path;
 

@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>FrameScout 评分卡</title>
+<style>
+  :root { color-scheme: dark; --bg: #16181c; --panel: #20232a; --line: #30343c; --text: #e6e6e6; --dim: #9aa0a8;
+          --good: #4caf7a; --mid: #d6a73a; --bad: #d65a4f; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.45 "Microsoft YaHei UI", "Segoe UI", sans-serif; }
+  header { position: sticky; top: 0; z-index: 2; background: var(--panel); border-bottom: 1px solid var(--line); padding: 10px 16px; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; }
+  .row + .row { margin-top: 8px; }
+  h1 { font-size: 16px; margin: 0 12px 0 0; }
+  button.cat { background: transparent; color: var(--text); border: 1px solid var(--line); border-radius: 14px; padding: 3px 12px; cursor: pointer; }
+  button.cat.on { background: #3a4150; border-color: #5a6578; }
+  select, input[type=range] { accent-color: #7aa2f7; }
+  .dim { color: var(--dim); }
+  .hist { display: flex; gap: 20px; flex-wrap: wrap; }
+  .hist figure { margin: 0; }
+  .hist figcaption { font-size: 12px; color: var(--dim); }
+  .bars { display: flex; align-items: flex-end; gap: 2px; height: 42px; }
+  .bars div { width: 10px; background: #5a6578; border-radius: 2px 2px 0 0; }
+  main { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 12px; padding: 14px 16px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; cursor: pointer; }
+  .card:hover { border-color: #5a6578; }
+  .card img { display: block; width: 100%; aspect-ratio: 3 / 2; object-fit: cover; background: #000; }
+  .meta { padding: 6px 9px 8px; }
+  .top { display: flex; justify-content: space-between; align-items: baseline; }
+  .score { font-size: 20px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .why { font-size: 12px; color: var(--dim); min-height: 18px; }
+  .pick { color: #f0c040; }
+  #detail { position: fixed; inset: 0; background: rgba(0,0,0,.8); display: none; z-index: 5; padding: 24px; overflow: auto; }
+  #detail.open { display: flex; gap: 24px; justify-content: center; align-items: flex-start; }
+  #detail img { max-width: min(960px, 62vw); border-radius: 6px; display: block; }
+  #detail .views { display: flex; flex-direction: column; gap: 8px; }
+  #detail img.zoom { max-height: 45vh; object-fit: contain; align-self: flex-start; }
+  #detail .side { background: var(--panel); border-radius: 8px; padding: 14px 16px; width: 340px; }
+  .part { margin: 8px 0; }
+  .part .label { display: flex; justify-content: space-between; font-size: 13px; }
+  .track { height: 8px; background: #30343c; border-radius: 4px; overflow: hidden; margin-top: 3px; }
+  .track div { height: 100%; border-radius: 4px; }
+</style>
+</head>
+<body>
+<header>
+  <div class="row">
+    <h1>评分卡</h1>
+    <span id="cats"></span>
+    <label>排序 <select id="sort">
+      <option value="desc">分数 高→低</option>
+      <option value="asc">分数 低→高</option>
+      <option value="time">拍摄顺序</option>
+      <option value="clipAsc">CLIP 清晰 低→高</option>
+      <option value="clipDesc">CLIP 清晰 高→低</option>
+    </select></label>
+    <label><input type="checkbox" id="picks"> 只看连拍推荐 ★</label>
+    <label>分数 ≥ <input type="range" id="min" min="0" max="100" value="0"> <span id="minv">0</span></label>
+    <span class="dim" id="count"></span>
+  </div>
+  <div class="row hist" id="hist"></div>
+</header>
+<main id="grid"></main>
+<div id="detail"></div>
+<script>
+const DATA = __DATA__;
+const CAT = { car: "赛车", people: "人物", crowd: "人群/看台", scene: "空景" };
+const PART = { sharpness: "主体清晰度", crisp: "无拖影", size: "主体大小", whole: "主体完整", clear: "无遮挡", exposure: "曝光" };
+const colour = s => s >= 75 ? "var(--good)" : s >= 55 ? "var(--mid)" : "var(--bad)";
+const shutter = t => t == null ? "" : t >= 1 ? t + " 秒" : "1/" + Math.round(1 / t);
+const reasons = p => (p.cappedBy ? "⛔ " + PART[p.cappedBy] + "太差，封顶　" : "") + p.parts.filter(x => x.lost >= 3).sort((a, b) => b.lost - a.lost).slice(0, 2)
+  .map(x => PART[x.part] + " −" + Math.round(x.lost)).join("　");
+let category = "all";
+
+const catsEl = document.getElementById("cats");
+for (const key of ["all", ...Object.keys(CAT)]) {
+  const n = key === "all" ? DATA.length : DATA.filter(p => p.category === key).length;
+  if (!n) continue;
+  const b = document.createElement("button");
+  b.className = "cat" + (key === category ? " on" : "");
+  b.textContent = (key === "all" ? "全部" : CAT[key]) + " " + n;
+  b.onclick = () => { category = key; for (const o of catsEl.children) o.classList.remove("on"); b.classList.add("on"); draw(); };
+  catsEl.appendChild(b);
+}
+
+const hist = document.getElementById("hist");
+for (const key of Object.keys(CAT)) {
+  const scores = DATA.filter(p => p.category === key).map(p => p.score);
+  if (!scores.length) continue;
+  const bins = new Array(10).fill(0);
+  for (const s of scores) bins[Math.min(9, Math.floor(s / 10))]++;
+  const max = Math.max(...bins);
+  hist.insertAdjacentHTML("beforeend", `<figure><div class="bars">${bins.map((n, i) =>
+    `<div title="${i * 10}–${i * 10 + 9} 分：${n} 张" style="height:${Math.max(2, 42 * n / max)}px"></div>`).join("")}</div>
+    <figcaption>${CAT[key]}：0 → 100 分</figcaption></figure>`);
+}
+
+const grid = document.getElementById("grid");
+function draw() {
+  const min = +document.getElementById("min").value;
+  document.getElementById("minv").textContent = min;
+  const sort = document.getElementById("sort").value;
+  const picks = document.getElementById("picks").checked;
+  let rows = DATA.filter(p => (category === "all" || p.category === category) && p.score >= min && (!picks || p.picked));
+  if (sort === "desc") rows.sort((a, b) => b.score - a.score);
+  if (sort === "asc") rows.sort((a, b) => a.score - b.score);
+  if (sort === "clipAsc") rows.sort((a, b) => (a.clipSharp ?? 999) - (b.clipSharp ?? 999));
+  if (sort === "clipDesc") rows.sort((a, b) => (b.clipSharp ?? -1) - (a.clipSharp ?? -1));
+  document.getElementById("count").textContent = rows.length + " 张";
+  grid.innerHTML = rows.map(p => `<div class="card" data-i="${p.i}">
+    <img loading="lazy" src="all/${String(p.i).padStart(5, "0")}.jpg">
+    <div class="meta"><div class="top"><span class="score" style="color:${colour(p.score)}">${Math.round(p.score)}</span>
+    <span class="dim">${p.picked ? '<span class="pick">★</span> ' : ""}${CAT[p.category]}${p.clipSharp != null ? " · CLIP " + p.clipSharp : ""} · ${p.file}</span></div>
+    <div class="why">${reasons(p)}</div></div></div>`).join("");
+}
+for (const id of ["sort", "picks", "min"]) document.getElementById(id).addEventListener("input", draw);
+
+const detail = document.getElementById("detail");
+grid.addEventListener("click", e => {
+  const card = e.target.closest(".card");
+  if (!card) return;
+  const p = DATA[+card.dataset.i];
+  const stem = p.file.replace(/\.[^.]+$/, "");
+  detail.innerHTML = `<div class="views"><img src="all/${String(p.i).padStart(5, "0")}.jpg">
+    ${p.subject ? `<img class="zoom" src="zoom/${stem}.jpg" onerror="this.remove()"><div class="dim">↑ 主体放大（原图一半分辨率裁出）</div>` : ""}</div><div class="side">
+    <div class="top"><span class="score" style="color:${colour(p.score)};font-size:30px">${p.score.toFixed(1)}</span>
+    <span>${CAT[p.category]}</span></div>
+    <div class="dim">${p.file} · 连拍 ${p.burst}（${p.burstSize} 张）${p.picked ? ' · <span class="pick">★ 推荐</span>' : ""}</div>
+    <div class="dim">主体：${p.subject ? p.subject + " " + (p.confidence * 100).toFixed(0) + "%" : "没有"} · 快门 ${shutter(p.shutter)}</div>
+    <div class="dim">清晰度：整帧最清楚处 ${p.peak}${p.subjectPeak != null ? "，主体框内 " + p.subjectPeak : ""}${p.zoomCrisp != null ? "；放大后 " + p.zoomPeak + "，各向清晰 " + p.zoomCrisp : ""}${p.clipSharp != null ? "；CLIP 判清晰 " + p.clipSharp + "%（最清楚的一块），全车平均 " + p.clipMean + "%" : ""}</div>
+    ${p.cappedBy ? `<p style="color:var(--bad)">⛔ ${PART[p.cappedBy]}太差：其他项再好也不补，总分封顶。</p>` : ""}
+    ${p.parts.map(x => `<div class="part"><div class="label"><span>${PART[x.part]}</span>
+      <span>${x.points.toFixed(1)} / ${(x.points + x.lost).toFixed(0)} 分</span></div>
+      <div class="track"><div style="width:${x.value * 100}%;background:${colour(x.value * 100)}"></div></div></div>`).join("")}
+    <p class="dim">黄框是主体，蓝框是其他车，红框是人。分数只是建议。</p></div>`;
+  detail.classList.add("open");
+});
+detail.addEventListener("click", () => detail.classList.remove("open"));
+document.addEventListener("keydown", e => { if (e.key === "Escape") detail.classList.remove("open"); });
+draw();
+</script>
+</body>
+</html>

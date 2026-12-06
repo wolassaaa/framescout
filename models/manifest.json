@@ -30,6 +30,51 @@
       "benchmarkDate": "2026-07-13",
       "benchmarkReport": "docs/model-candidate-survey.md#first-local-baseline",
       "requiredAttribution": "YOLOX authors and Apache-2.0 notice"
+    },
+    {
+      "id": "owlv2-base-patch16-ensemble-onnx",
+      "file": "owlv2/model.onnx",
+      "sourceUrl": "https://huggingface.co/Xenova/owlv2-base-patch16-ensemble/resolve/main/onnx/model.onnx",
+      "sourceRepository": "https://huggingface.co/google/owlv2-base-patch16-ensemble",
+      "license": "Apache-2.0 (Google's model card); the ONNX conversion by Xenova states no licence of its own",
+      "redistributionPermission": "apache-2.0-pending-review-of-onnx-conversion",
+      "sha256": "a58f0efe148481660a0b1e4843b59cf7af52c8d2965afb6abc98a252c63552d2",
+      "inputSize": [960, 960],
+      "classes": "open vocabulary; queries fixed in crates/core/src/analyze/owl.rs",
+      "quantization": "FP32",
+      "benchmarkDate": "2026-12-06",
+      "benchmarkReport": "docs/STATUS.md (Step 5, research: subject detector and scorecard)",
+      "requiredAttribution": "Google OWLv2 (Minderer et al., Scaling Open-Vocabulary Object Detection) and Apache-2.0 notice"
+    },
+    {
+      "id": "clip-vit-base-patch16-vision-onnx",
+      "file": "clip-b16/vision_model.onnx",
+      "sourceUrl": "https://huggingface.co/Xenova/clip-vit-base-patch16/resolve/main/onnx/vision_model.onnx",
+      "sourceRepository": "https://github.com/openai/CLIP",
+      "license": "MIT (OpenAI's CLIP repository, code and weights); the model card calls deployed use out of scope; the ONNX conversion by Xenova states no licence of its own",
+      "redistributionPermission": "mit-pending-review-of-model-card-and-onnx-conversion",
+      "sha256": "b5170b47c0ecc667c9af5b42ed460c341377706d1466d177798c65fe49ea1e6b",
+      "inputSize": [224, 224],
+      "classes": "image embeddings; judged against caption pairs in crates/core/src/analyze/clip.rs",
+      "quantization": "FP32",
+      "benchmarkDate": "2026-12-06",
+      "benchmarkReport": "docs/STATUS.md (Step 5, research: subject detector and scorecard)",
+      "requiredAttribution": "OpenAI CLIP (Radford et al., Learning Transferable Visual Models From Natural Language Supervision) and MIT notice"
+    },
+    {
+      "id": "clip-vit-base-patch16-text-onnx",
+      "file": "clip-b16/text_model.onnx",
+      "sourceUrl": "https://huggingface.co/Xenova/clip-vit-base-patch16/resolve/main/onnx/text_model.onnx",
+      "sourceRepository": "https://github.com/openai/CLIP",
+      "license": "MIT (OpenAI's CLIP repository, code and weights); the model card calls deployed use out of scope; the ONNX conversion by Xenova states no licence of its own",
+      "redistributionPermission": "mit-pending-review-of-model-card-and-onnx-conversion",
+      "sha256": "19f40c7988af119fc50dabfe8015da8595c0372000e2c1f1a6289e35930577aa",
+      "inputSize": [1, 12],
+      "classes": "caption embeddings, computed once at load",
+      "quantization": "FP32",
+      "benchmarkDate": "2026-12-06",
+      "benchmarkReport": "docs/STATUS.md (Step 5, research: subject detector and scorecard)",
+      "requiredAttribution": "OpenAI CLIP (Radford et al., Learning Transferable Visual Models From Natural Language Supervision) and MIT notice"
     }
   ]
 }

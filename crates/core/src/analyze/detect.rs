@@ -13,17 +13,110 @@ use ort::session::Session;
 use ort::value::Tensor;
 use serde::Serialize;
 
-/// COCO classes that matter for culling, by class index.
+/// COCO classes that matter for culling, by class index. COCO has no
+/// open-wheel racing cars: YOLOX takes them for cars, motorcycles,
+/// aeroplanes and now and then trains or boats (600 frames of an F1 race,
+/// 2026-12-06), so those count as vehicles too.
 const CLASSES: &[(usize, &str)] = &[
     (0, "person"),
     (1, "bicycle"),
     (2, "car"),
     (3, "motorcycle"),
+    (4, "airplane"),
     (5, "bus"),
+    (6, "train"),
     (7, "truck"),
+    (8, "boat"),
+];
+
+/// All 80 COCO class names, by index, for looking at what a model sees.
+const COCO: [&str; 80] = [
+    "person",
+    "bicycle",
+    "car",
+    "motorcycle",
+    "airplane",
+    "bus",
+    "train",
+    "truck",
+    "boat",
+    "traffic light",
+    "fire hydrant",
+    "stop sign",
+    "parking meter",
+    "bench",
+    "bird",
+    "cat",
+    "dog",
+    "horse",
+    "sheep",
+    "cow",
+    "elephant",
+    "bear",
+    "zebra",
+    "giraffe",
+    "backpack",
+    "umbrella",
+    "handbag",
+    "tie",
+    "suitcase",
+    "frisbee",
+    "skis",
+    "snowboard",
+    "sports ball",
+    "kite",
+    "baseball bat",
+    "baseball glove",
+    "skateboard",
+    "surfboard",
+    "tennis racket",
+    "bottle",
+    "wine glass",
+    "cup",
+    "fork",
+    "knife",
+    "spoon",
+    "bowl",
+    "banana",
+    "apple",
+    "sandwich",
+    "orange",
+    "broccoli",
+    "carrot",
+    "hot dog",
+    "pizza",
+    "donut",
+    "cake",
+    "chair",
+    "couch",
+    "potted plant",
+    "bed",
+    "dining table",
+    "toilet",
+    "tv",
+    "laptop",
+    "mouse",
+    "remote",
+    "keyboard",
+    "cell phone",
+    "microwave",
+    "oven",
+    "toaster",
+    "sink",
+    "refrigerator",
+    "book",
+    "clock",
+    "vase",
+    "scissors",
+    "teddy bear",
+    "hair drier",
+    "toothbrush",
 ];
 
 const CONFIDENCE: f32 = 0.30;
+/// Without a vehicle at least this confident (and a twelfth of the frame
+/// wide), `detect_tiled` looks again in tiles.
+const TILE_AFTER_BELOW: f32 = 0.5;
 const OVERLAP: f32 = 0.45;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -42,6 +135,9 @@ pub struct Detector {
     side: u32,
     /// What runs the model: "DirectML" or "CPU".
     pub device: &'static str,
+    /// Every COCO class, not only people and vehicles
+    /// (`FRAMESCOUT_DETECT_ALL=1`), to see what a model makes of a subject.
+    all_classes: bool,
 }
 
 impl Detector {
@@ -58,15 +154,13 @@ impl Detector {
         } else {
             640
         };
-        let environment = ort::init()
-            .with_name("framescout")
-            .build()
-            .context("start ONNX Runtime")?;
+        let environment = environment()?;
         let (session, device) = open_session(&environment, model)?;
         Ok(Self {
             session: Mutex::new(session),
             side,
             device,
+            all_classes: std::env::var_os("FRAMESCOUT_DETECT_ALL").is_some(),
         })
     }
 
@@ -124,7 +218,8 @@ impl Detector {
                         }
                     });
             let score = row[4] * class_score;
-            if score < CONFIDENCE || !CLASSES.iter().any(|(id, _)| *id == class) {
+            let wanted = self.all_classes || CLASSES.iter().any(|(id, _)| *id == class);
+            if score < CONFIDENCE || !wanted || class >= COCO.len() {
                 continue;
             }
             let (cx, cy, w, h) = (row[0], row[1], row[2], row[3]);
@@ -138,8 +233,13 @@ impl Detector {
         }
 
         let mut detections = Vec::new();
-        for (class, label) in CLASSES {
-            let of_class: Vec<_> = candidates.iter().filter(|c| c.0 == *class).collect();
+        let classes: Vec<(usize, &'static str)> = if self.all_classes {
+            COCO.iter().copied().enumerate().collect()
+        } else {
+            CLASSES.to_vec()
+        };
+        for (class, label) in classes {
+            let of_class: Vec<_> = candidates.iter().filter(|c| c.0 == class).collect();
             let boxes: Vec<[f32; 4]> = of_class.iter().map(|c| c.2).collect();
             let scores: Vec<f32> = of_class.iter().map(|c| c.1).collect();
             for index in suppress(&boxes, &scores, OVERLAP) {
@@ -155,8 +255,95 @@ impl Detector {
     }
 }
 
+impl Detector {
+    /// Like `detect`, and when the whole frame shows no confident vehicle,
+    /// looks again in tiles of the model's own input size at full
+    /// resolution, where a distant car is two and a half times larger than
+    /// in the shrunk frame (1600-pixel proxy, 640 input). Up to seven runs
+    /// of the model on a wide shot, one on a close one.
+    pub fn detect_tiled(&self, image: &RgbImage) -> Result<Vec<Detection>> {
+        let whole = self.detect(image)?;
+        let (width, height) = image.dimensions();
+        let side = self.side;
+        let found = whole.iter().any(|d| {
+            d.label != "person"
+                && d.confidence >= TILE_AFTER_BELOW
+                && d.area[2] - d.area[0] >= 0.08 * width as f32
+        });
+        if found || (width <= side && height <= side) {
+            return Ok(whole);
+        }
+        let starts = |length: u32| -> Vec<u32> {
+            if length <= side {
+                vec![0]
+            } else {
+                let count = length.div_ceil(side) + 1;
+                (0..count)
+                    .map(|i| {
+                        (u64::from(length - side) * u64::from(i) / u64::from(count - 1)) as u32
+                    })
+                    .collect()
+            }
+        };
+        let mut all = whole;
+        for top in starts(height) {
+            for left in starts(width) {
+                let tile = image::imageops::crop_imm(
+                    image,
+                    left,
+                    top,
+                    side.min(width - left),
+                    side.min(height - top),
+                )
+                .to_image();
+                for mut detection in self.detect(&tile)? {
+                    detection.area[0] += left as f32;
+                    detection.area[2] += left as f32;
+                    detection.area[1] += top as f32;
+                    detection.area[3] += top as f32;
+                    all.push(detection);
+                }
+            }
+        }
+        // One box per object: overlaps across tiles and with the whole frame.
+        let mut merged = Vec::new();
+        let labels: Vec<&'static str> = {
+            let mut labels: Vec<_> = all.iter().map(|d| d.label).collect();
+            labels.sort_unstable();
+            labels.dedup();
+            labels
+        };
+        for label in labels {
+            let of_label: Vec<&Detection> = all.iter().filter(|d| d.label == label).collect();
+            let boxes: Vec<[f32; 4]> = of_label.iter().map(|d| d.area).collect();
+            let scores: Vec<f32> = of_label.iter().map(|d| d.confidence).collect();
+            for index in suppress(&boxes, &scores, OVERLAP) {
+                merged.push(of_label[index].clone());
+            }
+        }
+        merged.sort_by(|a, b| b.confidence.total_cmp(&a.confidence));
+        Ok(merged)
+    }
+}
+
 /// DirectML first (any DirectX 12 graphics card), the processor otherwise.
-fn open_session(
+/// ONNX Runtime allows one environment a process; every model shares it.
+pub(crate) fn environment() -> Result<ort::environment::Environment> {
+    static SHARED: Mutex<Option<ort::environment::Environment>> = Mutex::new(None);
+    let mut shared = SHARED
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(environment) = shared.as_ref() {
+        return Ok(environment.clone());
+    }
+    let built = ort::init()
+        .with_name("framescout")
+        .build()
+        .context("start ONNX Runtime")?;
+    Ok(shared.insert(built).clone())
+}
+
+pub(crate) fn open_session(
     environment: &ort::environment::Environment,
     model: &Path,
 ) -> Result<(Session, &'static str)> {
@@ -208,7 +395,7 @@ fn decode(values: &[f32], columns: usize, side: u32) -> Result<Vec<f32>> {
 }
 
 /// Non-maximum suppression: indices of the boxes kept, best first.
-fn suppress(boxes: &[[f32; 4]], scores: &[f32], threshold: f32) -> Vec<usize> {
+pub(crate) fn suppress(boxes: &[[f32; 4]], scores: &[f32], threshold: f32) -> Vec<usize> {
     let mut order: Vec<usize> = (0..boxes.len()).collect();
     order.sort_by(|&a, &b| scores[b].total_cmp(&scores[a]));
     let area = |b: &[f32; 4]| (b[2] - b[0]).max(0.0) * (b[3] - b[1]).max(0.0);
