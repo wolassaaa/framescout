@@ -88,6 +88,17 @@ pub fn proxy_source(source: &Path, orientation: u16) -> Result<RgbImage> {
     Ok(image.to_rgb8())
 }
 
+/// The proxy made from an upright decode already in hand (from
+/// [`zoom_source`]), brought down the same way as [`proxy_source`]. When the
+/// decoder's scaling gives the same size for both requests, as for a
+/// 45-megapixel frame (8192 pixels: half for either), the pixels are the
+/// same as [`proxy_source`]'s and the source is decoded once instead of twice.
+pub fn proxy_of(decoded: &RgbImage) -> RgbImage {
+    let preview_edge = DerivedKind::Preview.long_edge();
+    let image = fit_long_edge(DynamicImage::ImageRgb8(decoded.clone()), preview_edge);
+    fit_long_edge(image, PROXY_LONG_EDGE).to_rgb8()
+}
+
 /// The camera JPEG decoded at up to `long_edge` pixels (the decoders' DCT
 /// scaling picks the nearest size at least that long) and turned upright: for
 /// looking closely at part of a frame, such as the subject's box.
@@ -379,6 +390,29 @@ mod tests {
         // Without outputs the source is still measured at proxy size.
         let alone = measure_source(&source, 1).unwrap();
         assert!((alone.peak - frame.peak).abs() <= frame.peak * 0.05);
+    }
+
+    #[test]
+    fn the_proxy_of_the_close_decode_is_the_proxy_of_the_source() {
+        // As wide as a 45-megapixel frame, so half size is what both the
+        // proxy (2560) and the close look (4096) ask the decoder for.
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("src.jpg");
+        RgbImage::from_fn(8192, 600, |x, y| {
+            let value = if (x / 9 + y / 13) % 2 == 0 { 40 } else { 210 };
+            Rgb([value, (y % 256) as u8, (x % 256) as u8])
+        })
+        .save(&source)
+        .unwrap();
+        for orientation in [1, 6] {
+            let zoom = zoom_source(&source, orientation, 4096).unwrap();
+            assert_eq!(zoom.width().max(zoom.height()), 4096);
+            assert_eq!(
+                proxy_of(&zoom),
+                proxy_source(&source, orientation).unwrap(),
+                "orientation {orientation}"
+            );
+        }
     }
 
     #[test]

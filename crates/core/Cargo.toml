@@ -70,3 +70,7 @@ required-features = ["detector"]
 [[example]]
 name = "prepare_shoot"
 required-features = ["detector"]
+
+[[example]]
+name = "subject_recheck"
+required-features = ["detector"]

@@ -141,7 +141,7 @@ mod finding {
     use crate::analyze::quality::{measure_frame, Frame};
     use crate::analyze::scorecard::{scorecard, Found, Inputs, Kind, Scorecard};
     use crate::analyze::MOTORSPORT;
-    use crate::derive::{fit_long_edge, proxy_source, zoom_source};
+    use crate::derive::{fit_long_edge, proxy_of, zoom_source};
 
     /// What a racing car may be taken for (COCO has no racing cars).
     pub const VEHICLES: [&str; 7] = [
@@ -257,6 +257,9 @@ mod finding {
     /// chooses the subject, looks at its box on a 4096-pixel decode and
     /// works out the scorecard. `close` is handed the close look (at most
     /// 1024 pixels long) when there is a subject.
+    ///
+    /// The camera JPEG is decoded once, at the close look's size, and the
+    /// proxy made from that: decoding was most of the time a photo took.
     pub fn look(
         finder: &Finder,
         clip: Option<&Clip>,
@@ -264,7 +267,8 @@ mod finding {
         orientation: u16,
         close: &dyn Fn(&RgbImage),
     ) -> Result<Look> {
-        let image = proxy_source(jpeg, orientation)?;
+        let zoom = zoom_source(jpeg, orientation, ZOOM_EDGE)?;
+        let image = proxy_of(&zoom);
         let frame = measure_frame(&image)
             .ok_or_else(|| anyhow!("{} is too small to measure", jpeg.display()))?;
         let detecting = Instant::now();
@@ -303,10 +307,9 @@ mod finding {
             .and_then(|at| crop(&image, found[at].area))
             .and_then(|part| measure_frame(&part));
 
-        // The subject's box again, on a larger decode of the photo.
+        // The subject's box again, on the larger decode of the photo.
         let mut verdict = None;
         let zoomed = subject.and_then(|at| {
-            let zoom = zoom_source(jpeg, orientation, ZOOM_EDGE).ok()?;
             let scale = zoom.width() as f32 / width as f32;
             let part = crop(&zoom, found[at].area.map(|v| v * scale))?;
             // CLIP looks at the full-size crop, in windows of its own.
@@ -351,8 +354,7 @@ mod finding {
     }
 
     /// What the app stores for a photo: its category, score, the subject's
-    /// box and the parts of the score. Reads the source JPEG twice (the
-    /// proxy, then the larger decode when a subject is found).
+    /// box and the parts of the score. Reads and decodes the source JPEG once.
     pub fn analyse(finder: &Finder, jpeg: &Path, orientation: u16) -> Result<Subject> {
         let look = look(finder, None, jpeg, orientation, &|_| {})?;
         let area = look.subject.map(|at| look.detections[at].area);

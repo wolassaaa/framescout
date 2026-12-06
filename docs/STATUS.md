@@ -430,3 +430,32 @@ Run on `G:\f1\3.15\100EOSR5` (1,412 photos, RTX 5080, nvJPEG, OWLv2 on DirectML,
 The machine was at its commit limit (46.1 of 47.3 GB committed with 8.8 GB of RAM free; fixed 16 GB pagefile). Two earlier runs, with 15 threads and with 4, died with "memory allocation failed" before the photographer closed other programs; the run above peaked at 2.49 GB with 0.75 GB of commit to spare. The app's background jobs use one thread per core but one and can fail the same way: cull with other programs closed, or with a system-managed pagefile.
 
 Next: the photographer culls this folder with `B` and the 80 % freeze test of plan task 4 is counted.
+
+### The rest of the library prepared — `3.15\101EOSR5` and `3.13` (2026-12-07)
+
+Same tool, 2 threads, restarted after each crash; a photo's result is stored as soon as it is worked out, so a rerun only takes the photos left.
+
+- `G:\f1\3.15\101EOSR5`, 5,902 photos: previews and quick scores 840 s (142 ms a photo). Subjects took three runs: the first two died with "memory allocation failed" (4,759 then 350 more photos stored); the third did the last 793 in 261 s (329 ms a photo). All 5,902 have a subject score. Categories: car 5,621, people 194, scene 49, crowd 38. Scores: 20–39: 278, 40–59: 141, 60–79: 336, 80–100: 5,147.
+- `G:\f1\3.13` (one folder, `100EOSR5`), 8,000 photos in one run: previews 1,463 s (183 ms a photo), subjects 2,421 s (303 ms a photo), 3,893 s in all, peak 2.42 GB with 0.98 GB of commit to spare. 7,960 have a subject score. Categories: car 6,321, scene 858, people 778, crowd 3. Scores: 20–39: 621, 40–59: 237, 60–79: 484, 80–100: 6,618. The 40 that failed are all `… 2.JPG` copies (`1A0A1981 2.JPG` and on) whose file ends early ("failed to fill whole buffer"): damaged copies on the drive, left untouched.
+- The three folders' files had the same names, sizes and modification times before and after; no holding folder was made on `G:`.
+- `3.13\100EOSR5` was first imported on its own and found nothing new, because its photos belong to the shoot `G:\f1\3.13` imported on 2026-11-17. That left an empty shoot "3.13 · 100EOSR5" in the library, still there.
+- The Bash tool of the agent sees an old copy of `%LOCALAPPDATA%\com.framescout.app` (an overlay); read the library through PowerShell.
+
+Why the graphics card sits mostly idle (`nvidia-smi dmon` during the run: about 80 % for a second, then 3–4 seconds near 5 %). `subject_scan` on 40 photos of `3.15\100EOSR5`: on 1 thread a photo takes 650 ms, of which the detector call (its resize included) is 141 ms; the rest is processor work, decoding the 45-megapixel JPEG twice (the proxy, then 4,096 pixels for the close look) and the sharpness measures. On 4 threads a photo takes 199 ms and the calls queue for the card (one session behind a lock, one photo a call). So the card waits for the processor, and the run used 2 threads only because of the commit limit.
+
+### The subject detector decodes each photo once (2026-12-07)
+
+`analyze::subject::look` decoded the camera JPEG twice: at preview size for the 1,600-pixel proxy, then at 4,096 pixels for the close look at the subject (95 % of photos have one). For a 45-megapixel frame the decoder's scaling gives half size for both requests, so the two decodes were the same image. It now decodes once at 4,096 and makes the proxy from that (`derive::proxy_of`), bit for bit the proxy it made before (test `the_proxy_of_the_close_decode_is_the_proxy_of_the_source`, an 8,192-pixel-wide JPEG, upright and turned).
+
+The new `examples/subject_recheck.rs` looks again at photos the library has results for and compares. With nvJPEG on, the R5 photos:
+
+| | before (the runs above) | now |
+| --- | ---: | ---: |
+| `3.13`, 300 photos, 2 threads | 303 ms a photo | 210 ms |
+| `3.15\101EOSR5`, 300 photos, 4 threads | 329 ms (2 threads) | 126 ms, card busy 68 % on average, peak 1.09 GB |
+
+Every photo kept its category and score exactly, and no burst's best photo changed: the model on DirectML gives the same answer for the same pixels. Stored results stay valid, so `SUBJECT_VERSION` is unchanged.
+
+Tried and dropped: the proxy from the 2,560-pixel preview already in the cache. A little faster (207 against 243 ms on 200 photos of `3.15\100EOSR5`), but the preview's own JPEG compression moved 3 of the 200 photos by 25 to 48 points at the line between car and people, and changed the best photo in 4 of 48 bursts (3 of them near ties). The labels tune the scorer, so results must not drift with how the pixels were read.
+
+Next for speed: more threads once the pagefile is system-managed (the app's job already uses one per core but one; `prepare_shoot` defaults to 4), then a decode stage feeding the detector in batches. A camera whose frames the decoder scales differently for the two sizes (a 24-megapixel frame: half for the proxy, full size for 4,096) now gets its proxy from the larger decode: slightly different pixels, so its results would differ a little from a run before this change (the library holds none).
