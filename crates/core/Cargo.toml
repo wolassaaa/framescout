@@ -66,3 +66,7 @@ required-features = ["gpu"]
 [[example]]
 name = "subject_scan"
 required-features = ["detector"]
+
+[[example]]
+name = "prepare_shoot"
+required-features = ["detector"]

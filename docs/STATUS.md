@@ -416,3 +416,17 @@ Six of the review's open findings could cost records or mislead during the cull 
 Checks: `cargo test --workspace` passes (143 core tests, 2 ignored, and 2 in `src-tauri`); with `--features detector` 145 core tests pass. Vitest runs 80 tests; `tsc --noEmit` is clean. Clippy with warnings as errors passes with and without `framescout/detector`; rustfmt passes. The older test that expected an empty shoot from importing the holding folder now expects the refusal.
 
 Not verified: the real window, as above.
+
+### The first shoot prepared for culling — `3.15\100EOSR5` (2026-12-06)
+
+Plan task 4, step 1. `examples/prepare_shoot.rs` does with the app's own code what opening a shoot starts in the background: it imports a folder into the app's library (`%LOCALAPPDATA%\com.framescout.app`), makes every thumbnail, preview and quick score, then runs the subject detector and stores its results. Opening the shoot in the app afterwards finds everything done. It is also the start of an unattended mode for a rented PC.
+
+Run on `G:\f1\3.15\100EOSR5` (1,412 photos, RTX 5080, nvJPEG, OWLv2 on DirectML, 3 threads):
+
+- Import 0.2 s; previews and quick scores 133 s (94 ms a photo); OWLv2 loaded in 2.6 s and looked at all 1,412 photos in 410 s (290 ms a photo, slower than the 154 ms measured on 60 photos with all cores); 546 s in all; nothing failed.
+- Categories: car 791, people 526, scene 90, crowd 5. Scores: 0–19: 3, 20–39: 209, 40–59: 64, 60–79: 106, 80–100: 1,030.
+- The folder's 1,512 files had the same names, sizes and modification times before and after; no holding folder was made. The cache grew to 1.3 GB on `C:`. The library was copied to `backup-2026-12-06-before-prepare\` before the run.
+
+The machine was at its commit limit (46.1 of 47.3 GB committed with 8.8 GB of RAM free; fixed 16 GB pagefile). Two earlier runs, with 15 threads and with 4, died with "memory allocation failed" before the photographer closed other programs; the run above peaked at 2.49 GB with 0.75 GB of commit to spare. The app's background jobs use one thread per core but one and can fail the same way: cull with other programs closed, or with a system-managed pagefile.
+
+Next: the photographer culls this folder with `B` and the 80 % freeze test of plan task 4 is counted.
