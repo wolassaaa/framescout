@@ -254,8 +254,10 @@ fn tile_grid(width: u32, height: u32) -> (u32, u32) {
 /// Works out the measures from the per-tile sums.
 fn reduce(partials: &[f32], histogram: [u32; 256]) -> GpuMeasures {
     let tiles: Vec<[f64; 6]> = partials
-        .chunks_exact(6)
-        .map(|chunk| std::array::from_fn(|k| f64::from(chunk[k])))
+        .as_chunks::<6>()
+        .0
+        .iter()
+        .map(|chunk| chunk.map(f64::from))
         .collect();
     let mut total = [0.0f64; 6];
     for tile in &tiles {

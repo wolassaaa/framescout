@@ -157,7 +157,7 @@ pub fn profile(image: &RgbImage) -> Option<Profile> {
         .zip(luma.chunks_exact(width as usize))
     {
         let mut row_saturation = 0.0f32;
-        for (pixel, &value) in pixels_row.chunks_exact(3).zip(luma_row) {
+        for (pixel, &value) in pixels_row.as_chunks::<3>().0.iter().zip(luma_row) {
             let (r, g, b) = (
                 i64::from(pixel[0]),
                 i64::from(pixel[1]),
