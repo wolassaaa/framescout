@@ -772,6 +772,13 @@ fn start_cache_job(app: AppHandle, state: &State<'_, AppState>, shoot_id: &str, 
 #[cfg(feature = "detector")]
 const SUBJECT_BATCH: usize = 16;
 
+/// At most this many photos are read for the detector at once. The calls
+/// take turns on the graphics card, which is as busy as it gets from about
+/// this many (`examples/subject_recheck.rs`); more threads only hold more
+/// 4096-pixel decodes in memory, on a machine that may be short of it.
+#[cfg(feature = "detector")]
+const SUBJECT_THREADS: usize = 4;
+
 /// Looks at every photo of the shoot the detector has not seen in its
 /// current version, stores what it finds and announces it (`subject`).
 /// Photos are read and measured in parallel; the detector itself takes one
@@ -828,25 +835,30 @@ fn subject_job(
         if !still_wanted() {
             return;
         }
+        // One task per share of the batch: never more than SUBJECT_THREADS
+        // photos in hand, however many threads the pool has.
+        let share = batch.len().div_ceil(SUBJECT_THREADS).max(1);
         pool.install(|| {
-            batch.par_iter().for_each(|job| {
-                if !still_wanted() {
-                    return;
-                }
-                // A photo that cannot be read now stays to be looked at the
-                // next time the shoot is opened.
-                if let Ok(subject) = analyse(&finder, &job.jpeg, job.orientation) {
-                    if library.store_subject(job, name, &subject).is_ok() {
-                        let _ = app.emit(
-                            "subject",
-                            SubjectEvent {
-                                photo_id: job.photo_id.clone(),
-                                subject,
-                            },
-                        );
+            batch.par_chunks(share).for_each(|jobs| {
+                for job in jobs {
+                    if !still_wanted() {
+                        return;
                     }
+                    // A photo that cannot be read now stays to be looked at
+                    // the next time the shoot is opened.
+                    if let Ok(subject) = analyse(&finder, &job.jpeg, job.orientation) {
+                        if library.store_subject(job, name, &subject).is_ok() {
+                            let _ = app.emit(
+                                "subject",
+                                SubjectEvent {
+                                    photo_id: job.photo_id.clone(),
+                                    subject,
+                                },
+                            );
+                        }
+                    }
+                    done.fetch_add(1, Ordering::Relaxed);
                 }
-                done.fetch_add(1, Ordering::Relaxed);
             });
         });
         report(done.load(Ordering::Relaxed), None);

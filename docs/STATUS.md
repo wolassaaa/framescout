@@ -443,6 +443,15 @@ Same tool, 2 threads, restarted after each crash; a photo's result is stored as 
 
 Why the graphics card sits mostly idle (`nvidia-smi dmon` during the run: about 80 % for a second, then 3–4 seconds near 5 %). `subject_scan` on 40 photos of `3.15\100EOSR5`: on 1 thread a photo takes 650 ms, of which the detector call (its resize included) is 141 ms; the rest is processor work, decoding the 45-megapixel JPEG twice (the proxy, then 4,096 pixels for the close look) and the sharpness measures. On 4 threads a photo takes 199 ms and the calls queue for the card (one session behind a lock, one photo a call). So the card waits for the processor, and the run used 2 threads only because of the commit limit.
 
+### The whole `G:\f1` library prepared (2026-12-07)
+
+With the decode-once detector below, `prepare_shoot` on 4 threads, first attempt, no crash:
+
+- `G:\f1\3.14` (`100EOSR5` and `101EOSR5`, one shoot), 3,576 photos: previews and quick scores 378 s (106 ms a photo), subjects 465 s (130 ms a photo), 850 s in all, peak 2.55 GB with 2.61 GB of commit to spare. All scored. Categories: car 2,839, people 615, scene 117, crowd 5. Scores: 0–19: 3, 20–39: 380, 40–59: 160, 60–79: 293, 80–100: 2,740.
+- `G:\f1\视频\Camera01`, 29 phone photos: all scored in 7 s (car 11, people 12, scene 6).
+
+The library now holds every photo of `G:\f1` (the `视频` folder's videos aside) with a subject score: 18,879 of 18,919, the 40 missing being the damaged `… 2.JPG` copies in `3.13`. The 60 `._*.JPG` files in `3.13` are macOS metadata, rightly not photos. The folders' files had the same names, sizes and modification times before and after; no holding folder was made. The scores are in the library, so the cull needs neither the graphics card nor the model: `photos()` returns stored subjects whatever detector the machine has, and a shoot with nothing pending never loads one.
+
 ### The subject detector decodes each photo once (2026-12-07)
 
 `analyze::subject::look` decoded the camera JPEG twice: at preview size for the 1,600-pixel proxy, then at 4,096 pixels for the close look at the subject (95 % of photos have one). For a 45-megapixel frame the decoder's scaling gives half size for both requests, so the two decodes were the same image. It now decodes once at 4,096 and makes the proxy from that (`derive::proxy_of`), bit for bit the proxy it made before (test `the_proxy_of_the_close_decode_is_the_proxy_of_the_source`, an 8,192-pixel-wide JPEG, upright and turned).
@@ -458,4 +467,13 @@ Every photo kept its category and score exactly, and no burst's best photo chang
 
 Tried and dropped: the proxy from the 2,560-pixel preview already in the cache. A little faster (207 against 243 ms on 200 photos of `3.15\100EOSR5`), but the preview's own JPEG compression moved 3 of the 200 photos by 25 to 48 points at the line between car and people, and changed the best photo in 4 of 48 bursts (3 of them near ties). The labels tune the scorer, so results must not drift with how the pixels were read.
 
-Next for speed: more threads once the pagefile is system-managed (the app's job already uses one per core but one; `prepare_shoot` defaults to 4), then a decode stage feeding the detector in batches. A camera whose frames the decoder scales differently for the two sizes (a 24-megapixel frame: half for the proxy, full size for 4,096) now gets its proxy from the larger decode: slightly different pixels, so its results would differ a little from a run before this change (the library holds none).
+Threads against speed, `subject_recheck` on 240 photos of `3.14` (each run identical to the stored results):
+
+| threads | ms a photo | card busy | peak memory |
+| ---: | ---: | ---: | ---: |
+| 3 | 149 | 64 % | 1.06 GB |
+| 4 | 119 | 76 % | 1.22 GB |
+| 6 | 119 | 77 % | 1.20 GB |
+| 8 | 120 | 76 % | 1.39 GB |
+
+From 4 threads the detector's calls, which take turns on the card, are the limit. The app's subject job now has at most 4 photos in hand (`SUBJECT_THREADS` in `src-tauri`), not one per core but one: no faster with more, and 15 threads' worth of 4,096-pixel decodes is what runs a machine at its commit limit out of memory. `prepare_shoot` already defaults to 4. Next for speed is the model's own time on the card (a batch of photos a call, or another execution provider), checked with `subject_recheck` for unchanged results. A camera whose frames the decoder scales differently for the two sizes (a 24-megapixel frame: half for the proxy, full size for 4,096) now gets its proxy from the larger decode: slightly different pixels, so its results would differ a little from a run before this change (the library holds none).
