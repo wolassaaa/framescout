@@ -24,28 +24,17 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use framescout_core::analyze::clip::{Clip, Verdict};
-use framescout_core::analyze::detect::{Detection, Detector};
-use framescout_core::analyze::owl::Owl;
-use framescout_core::analyze::quality::{measure_frame, Frame};
-use framescout_core::analyze::scorecard::{scorecard, Found, Inputs, Kind, Scorecard};
+use framescout_core::analyze::detect::Detection;
+use framescout_core::analyze::quality::Frame;
+use framescout_core::analyze::scorecard::Scorecard;
+use framescout_core::analyze::subject::{look as look_at, Finder, VEHICLES};
 use framescout_core::analyze::MOTORSPORT;
 use framescout_core::bursts::{capture_seconds, BURST_GAP_SECONDS};
-use framescout_core::derive::{fit_long_edge, proxy_source, zoom_source};
+use framescout_core::derive::{fit_long_edge, proxy_source};
 use framescout_core::meta::{read_meta, PhotoMeta};
 use framescout_core::scan::scan_folder;
 use image::{DynamicImage, Rgb, RgbImage};
 use rayon::prelude::*;
-
-/// What a racing car may be taken for (COCO has no racing cars).
-const VEHICLES: [&str; 7] = [
-    "car",
-    "truck",
-    "bus",
-    "motorcycle",
-    "airplane",
-    "train",
-    "boat",
-];
 
 struct Photo {
     jpeg: PathBuf,
@@ -65,58 +54,6 @@ struct Photo {
     burst: usize,
     detect_time: Duration,
     card: Scorecard,
-}
-
-/// The subject: the vehicle with the most confidence times size times
-/// focus, else the person with the most confidence times size. Focus counts
-/// because the photographer focuses on the subject while COCO, which has no
-/// racing cars, is often surer of a road car in the background (`car` 0.84)
-/// than of the F1 car in front (`motorcycle` 0.38): the factor runs from 0.3
-/// for a box smeared or out of focus (`crisp` 600 or less) to 1.3 for one
-/// sharp in every direction (3,000 or more). People cut off by the bottom
-/// edge are spectators in front of the lens, never the subject. A vehicle
-/// box over 40% of the frame is usually a false one spanning the barrier,
-/// so it only counts when nothing else is found. (Tried and dropped: taking
-/// boxes of 0.5 and up first, which picked the road car; requiring a wide
-/// box clear of the frame edges, which dropped cars entering the frame.)
-fn choose(
-    detections: &[Detection],
-    crisp: &[Option<f64>],
-    width: f32,
-    height: f32,
-) -> Option<usize> {
-    let weight = |i: usize| {
-        let d = &detections[i];
-        let size =
-            f64::from(d.confidence * ((d.area[2] - d.area[0]) * (d.area[3] - d.area[1])).sqrt());
-        let focus = crisp[i].map_or(1.0, |c| {
-            0.3 + ((c.max(1.0).ln() - 600f64.ln()) / (3000f64.ln() - 600f64.ln())).clamp(0.0, 1.0)
-        });
-        size * focus
-    };
-    let shaped =
-        |d: &Detection| (d.area[2] - d.area[0]) * (d.area[3] - d.area[1]) <= 0.4 * width * height;
-    let best = |wanted: &dyn Fn(&Detection) -> bool| {
-        (0..detections.len())
-            .filter(|&i| wanted(&detections[i]))
-            .max_by(|&a, &b| weight(a).total_cmp(&weight(b)))
-    };
-    let any_vehicle = |d: &Detection| VEHICLES.contains(&d.label);
-    let vehicle = |d: &Detection| any_vehicle(d) && shaped(d);
-    let person = |d: &Detection| d.label == "person" && d.area[3] < 0.97 * height;
-    best(&vehicle)
-        .or_else(|| best(&|d| person(d) && d.confidence >= 0.5))
-        .or_else(|| best(&person))
-        .or_else(|| best(&any_vehicle))
-}
-
-fn crop(image: &RgbImage, area: [f32; 4]) -> Option<RgbImage> {
-    let left = area[0].max(0.0) as u32;
-    let top = area[1].max(0.0) as u32;
-    let right = (area[2] as u32).min(image.width());
-    let bottom = (area[3] as u32).min(image.height());
-    (right > left + 24 && bottom > top + 24)
-        .then(|| image::imageops::crop_imm(image, left, top, right - left, bottom - top).to_image())
 }
 
 fn draw_box(image: &mut RgbImage, area: [f32; 4], scale: f32, colour: Rgb<u8>) {
@@ -176,107 +113,6 @@ fn keep_copy(photo: &Photo, folder: &Path, name: &str) -> anyhow::Result<()> {
     )
 }
 
-/// The scorecard from the detections: vehicles and people only.
-#[allow(clippy::too_many_arguments)]
-fn score(
-    image: &RgbImage,
-    frame: &Frame,
-    detections: &[Detection],
-    subject: Option<usize>,
-    inside: Option<&Frame>,
-    zoomed: Option<&Frame>,
-    clip: Option<Verdict>,
-    confident: f32,
-) -> Scorecard {
-    let mut found = Vec::new();
-    let mut subject_at = None;
-    for (index, detection) in detections.iter().enumerate() {
-        let kind = if VEHICLES.contains(&detection.label) {
-            Kind::Vehicle
-        } else if detection.label == "person" {
-            Kind::Person
-        } else {
-            continue;
-        };
-        if Some(index) == subject {
-            subject_at = Some(found.len());
-        }
-        found.push(Found {
-            kind,
-            confidence: detection.confidence,
-            area: detection.area,
-        });
-    }
-    scorecard(&Inputs {
-        width: image.width() as f32,
-        height: image.height() as f32,
-        frame,
-        found: &found,
-        subject: subject_at,
-        inside,
-        zoomed,
-        clip: clip.map(|verdict| verdict.sharp),
-        confident,
-        preset: &MOTORSPORT,
-    })
-}
-
-/// The subject's box is measured again on the photo decoded this large (half
-/// a 45-megapixel frame's side, 2.56 times the proxy). Full size would cost
-/// 134 MB a photo on each thread.
-const ZOOM_EDGE: u32 = 4096;
-/// The close look is shrunk to at most this long edge before measuring.
-const ZOOM_LOOK: u32 = 1024;
-
-/// YOLOX (COCO classes) or OWLv2 (text queries), by the model's file name.
-enum Finder {
-    Yolo(Detector),
-    Owl(Owl),
-}
-
-impl Finder {
-    fn load(model: &Path) -> anyhow::Result<Self> {
-        let name = model.to_string_lossy().to_lowercase();
-        Ok(if name.contains("owl") {
-            Finder::Owl(Owl::load(model)?)
-        } else {
-            Finder::Yolo(Detector::load(model)?)
-        })
-    }
-
-    fn name(&self) -> &'static str {
-        match self {
-            Finder::Yolo(_) => "YOLOX",
-            Finder::Owl(_) => "OWLv2",
-        }
-    }
-
-    fn device(&self) -> &'static str {
-        match self {
-            Finder::Yolo(detector) => detector.device,
-            Finder::Owl(owl) => owl.device,
-        }
-    }
-
-    /// From this score a person counts as surely found.
-    fn confident(&self) -> f32 {
-        match self {
-            Finder::Yolo(_) => 0.5,
-            Finder::Owl(_) => 0.2,
-        }
-    }
-
-    fn find(&self, image: &RgbImage) -> anyhow::Result<Vec<Detection>> {
-        match self {
-            Finder::Yolo(detector) if std::env::var_os("FRAMESCOUT_NO_TILES").is_some() => {
-                detector.detect(image)
-            }
-            Finder::Yolo(detector) => detector.detect_tiled(image),
-            Finder::Owl(owl) => owl.detect(image),
-        }
-    }
-}
-
 fn main() -> anyhow::Result<()> {
     let mut args = std::env::args().skip(1);
     let usage = "usage: subject_scan <model.onnx> <output> <folder> [first] [count]";
@@ -326,81 +162,26 @@ fn main() -> anyhow::Result<()> {
     let mut photos: Vec<Photo> = listed
         .into_par_iter()
         .filter_map(|(jpeg, meta)| {
-            let image = proxy_source(&jpeg, meta.orientation).ok()?;
-            let frame = measure_frame(&image)?;
-            let detecting = Instant::now();
-            let detections = finder.find(&image).ok()?;
-            let detect_time = detecting.elapsed();
-            // How sharp each vehicle is in every direction, to tell the car
-            // in focus from one in the background.
-            let crisp: Vec<Option<f64>> = detections
-                .iter()
-                .map(|d| {
-                    VEHICLES
-                        .contains(&d.label)
-                        .then(|| crop(&image, d.area).and_then(|part| measure_frame(&part)))
-                        .flatten()
-                        .map(|f| f.crisp)
-                })
-                .collect();
-            let subject = choose(
-                &detections,
-                &crisp,
-                image.width() as f32,
-                image.height() as f32,
-            );
-            let inside = subject
-                .and_then(|index| crop(&image, detections[index].area))
-                .and_then(|part| measure_frame(&part));
-            // The subject's box again, on a larger decode of the photo.
-            // A copy of the close look is kept to show beside the score.
-            let mut verdict = None;
-            let zoomed = subject.and_then(|index| {
-                let zoom = zoom_source(&jpeg, meta.orientation, ZOOM_EDGE).ok()?;
-                let scale = zoom.width() as f32 / image.width() as f32;
-                let part = crop(&zoom, detections[index].area.map(|v| v * scale))?;
-                // CLIP looks at the full-size crop, in windows of its own.
-                verdict = clip
-                    .as_ref()
-                    .and_then(|clip| clip.judge(&part).ok().flatten());
-                // No larger than ZOOM_LOOK: a small car is looked at more
-                // closely than on the proxy, a car filling the frame is not
-                // blown up past what its own size needs, so cars of every
-                // size are judged at a like scale.
-                let part = if part.width().max(part.height()) > ZOOM_LOOK {
-                    fit_long_edge(DynamicImage::ImageRgb8(part), ZOOM_LOOK).to_rgb8()
-                } else {
-                    part
-                };
+            // The app's own analysis (`analyze::subject`). A copy of the
+            // close look is kept to show beside the score.
+            let stem = jpeg.file_stem().unwrap_or_default().to_string_lossy();
+            let found = look_at(&finder, clip.as_ref(), &jpeg, meta.orientation, &|part| {
                 let view = fit_long_edge(DynamicImage::ImageRgb8(part.clone()), 800);
-                let stem = jpeg.file_stem().unwrap_or_default().to_string_lossy();
-                view.to_rgb8()
-                    .save(zoom_folder.join(format!("{stem}.jpg")))
-                    .ok()?;
-                measure_frame(&part)
-            });
-            let card = score(
-                &image,
-                &frame,
-                &detections,
-                subject,
-                inside.as_ref(),
-                zoomed.as_ref(),
-                verdict,
-                finder.confident(),
-            );
+                let _ = view.to_rgb8().save(zoom_folder.join(format!("{stem}.jpg")));
+            })
+            .ok()?;
             Some(Photo {
+                frame: found.frame,
+                detections: found.detections,
+                subject: found.subject,
+                inside: found.inside,
+                zoomed: found.zoomed,
+                clip: found.clip,
+                burst: 0,
+                detect_time: found.detect_time,
+                card: found.card,
                 jpeg,
                 meta,
-                frame,
-                detections,
-                subject,
-                inside,
-                zoomed,
-                clip: verdict,
-                burst: 0,
-                detect_time,
-                card,
             })
         })
         .collect();

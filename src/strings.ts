@@ -1,3 +1,6 @@
+/** Where rejects go, as it reads after "移到" and "在". */
+const finishPlace = { holding: "“确定删除”文件夹", "recycle-bin": "回收站" } as const;
+
 /** All interface copy in one place (Chinese first; English can be added later). */
 export const t = {
   appName: "FrameScout",
@@ -52,7 +55,9 @@ export const t = {
     browse: "翻看",
     grid: "印样",
     loupe: "单张",
-    zoom: "放大",
+    zoom: "原图 1:1",
+    review: "按组筛",
+    subject: "主体框",
     info: "信息",
     back: "返回",
     help: "快捷键",
@@ -101,6 +106,12 @@ export const t = {
   clearSelection: "取消选择",
   undone: (count: number) => `已撤销 ${count.toLocaleString()} 张的标记`,
   redone: (count: number) => `已重做 ${count.toLocaleString()} 张的标记`,
+  unreadable: (count: number) =>
+    `有 ${count.toLocaleString()} 处读不出来（文件夹或照片）。这次导入没有移除任何照片记录，你的标记都在；硬盘接好后再导入一次。`,
+  importRefused: {
+    "holding-folder": "这是“确定删除”文件夹，里面是你淘汰后移走的照片，不能作为拍摄导入。",
+    "shoot-busy": "正在收尾、撤销或导入存储卡，等它结束后再导入这个文件夹。"
+  } as Record<string, string>,
   nothingToUndo: "没有可撤销的操作",
   nothingToRedo: "没有可重做的操作",
   marked: (count: number, what: string) => `${count.toLocaleString()} 张：${what}`,
@@ -119,9 +130,22 @@ export const t = {
     rejected: "淘汰",
     unflagged: "未标",
     size: (size: string) => `共 ${size}`,
-    recycle: (photos: number) => `把淘汰的 ${photos.toLocaleString()} 张移入回收站`,
-    recycleDetail: (files: number) =>
-      `JPEG、RAW 和 XMP 一起移动，共 ${files.toLocaleString()} 个文件。不会永久删除：执行后可以撤销，也可以在回收站里还原。`,
+    recycle: (photos: number, destination: "holding" | "recycle-bin") =>
+      `把淘汰的 ${photos.toLocaleString()} 张移到${finishPlace[destination]}`,
+    recycleDetail: (files: number, destination: "holding" | "recycle-bin") =>
+      destination === "holding"
+        ? `JPEG、RAW 和 XMP 一起移动，共 ${files.toLocaleString()} 个文件，保留原来的文件夹结构。只在同一个盘里换位置：不复制，不占额外空间。执行后可以撤销；FrameScout 不删除里面的文件，确认不要了由你自己删，空间才腾出来。`
+        : `JPEG、RAW 和 XMP 一起移动，共 ${files.toLocaleString()} 个文件。不会永久删除：执行后可以撤销，也可以在回收站里还原。`,
+    destination: "移到哪里",
+    toHolding: "“确定删除”文件夹（推荐）",
+    toBin: "Windows 回收站",
+    destinationHint: "回收站有容量上限，放满会把最早的文件永久删除；整理几百 GB 的照片请用“确定删除”文件夹。",
+    useHolding: "改用“确定删除”文件夹就不受回收站容量限制。",
+    held: (path: string, files: number, size: string) =>
+      files > 0 ? `${path} 里现在有 ${files.toLocaleString()} 个文件，共 ${size}` : `${path} 现在是空的`,
+    heldCounting: "正在清点“确定删除”文件夹…",
+    openHeld: "打开文件夹",
+    progress: (done: number, total: number) => `已移 ${done.toLocaleString()} / 共 ${total.toLocaleString()} 张`,
     recycleNone: "没有标为淘汰的照片。",
     missing: (count: number) => `${count.toLocaleString()} 张淘汰的照片已不在文件夹里，会跳过。`,
     sidecars: (photos: number) => `给 ${photos.toLocaleString()} 张写入 XMP（星级、色标、保留标记）`,
@@ -137,7 +161,7 @@ export const t = {
     labelHint: "要和 Lightroom 当前色标集里的名称一致，颜色才会显示。",
     refused: {
       "removable-media": "这些照片在存储卡或可移动盘上。FrameScout 不改动卡上的文件，请先把照片复制到电脑硬盘再收尾。",
-      network: "这些照片在网络盘上，网络盘没有回收站。为了不变成永久删除，这一项已停用。",
+      network: "这些照片在网络盘上。FrameScout 不在网络盘上移动文件，这一项已停用。请先把照片复制到电脑硬盘再收尾。",
       "no-recycle-bin": "这些照片所在的盘没有回收站。为了不变成永久删除，这一项已停用。",
       "bin-disabled": "这个盘的回收站设成了“不将文件移到回收站，立即删除”。请先在回收站属性里改回来，再回到这里。",
       "too-large": "有文件超过了这个盘回收站的容量上限。请在回收站属性里调大容量，再回到这里。",
@@ -151,24 +175,24 @@ export const t = {
     nothing: "现在没有可以执行的操作。",
     running: "正在执行，请稍候…",
     undoing: "正在撤销…",
-    last: (photos: number, sidecars: number) =>
-      `上次收尾：${photos.toLocaleString()} 张在回收站，写入了 ${sidecars.toLocaleString()} 个 XMP`,
+    last: (photos: number, sidecars: number, destination: "holding" | "recycle-bin") =>
+      `上次收尾：${photos.toLocaleString()} 张在${finishPlace[destination]}，写入了 ${sidecars.toLocaleString()} 个 XMP`,
     undoLast: "撤销上次收尾",
     doneTitle: "已完成",
-    recycled: (photos: number, files: number, size: string) =>
-      `已移入回收站 ${photos.toLocaleString()} 张（${files.toLocaleString()} 个文件，${size}）`,
+    recycled: (photos: number, files: number, size: string, destination: "holding" | "recycle-bin") =>
+      `已移到${finishPlace[destination]} ${photos.toLocaleString()} 张（${files.toLocaleString()} 个文件，${size}）`,
     written: (created: number, merged: number) =>
       `已写入 XMP：新建 ${created.toLocaleString()} 个，合并 ${merged.toLocaleString()} 个`,
     unchanged: (count: number) => `${count.toLocaleString()} 个 XMP 内容已经一致，没有改动`,
     nothingDone: "没有文件被改动。",
     skipped: (count: number) => `${count.toLocaleString()} 张淘汰的照片没有处理，仍在原处。`,
-    failedPhotos: (count: number) => `${count.toLocaleString()} 张没能移入回收站，整张保持原样：`,
+    failedPhotos: (count: number) => `${count.toLocaleString()} 张没能移走，整张保持原样：`,
     failedSidecars: (count: number) => `${count.toLocaleString()} 个 XMP 没有写入，原文件未改动：`,
-    lost: (count: number) => `有 ${count.toLocaleString()} 个文件既不在原位置、也没有回收站记录，请立刻检查：`,
+    lost: (count: number) => `有 ${count.toLocaleString()} 个文件既不在原位置、也没有移动记录，请立刻检查：`,
     undo: "撤销这次收尾",
     undoneTitle: "已撤销",
     restored: (photos: number, files: number) =>
-      `已从回收站还原 ${photos.toLocaleString()} 张（${files.toLocaleString()} 个文件）`,
+      `已放回原位置 ${photos.toLocaleString()} 张（${files.toLocaleString()} 个文件）`,
     reverted: (count: number) => `已恢复 ${count.toLocaleString()} 个 XMP`,
     notRestored: (count: number) => `${count.toLocaleString()} 个文件没有还原：`,
     sidecarsKept: (count: number) => `${count.toLocaleString()} 个 XMP 保持不动：`,
@@ -177,8 +201,8 @@ export const t = {
     more: (count: number) => `……还有 ${count.toLocaleString()} 项`,
     reasons: {
       missing: "已不在文件夹里",
-      occupied: "原位置已有同名文件，仍留在回收站",
-      gone: "已不在回收站（可能被清空了）",
+      occupied: "原位置已有同名文件，没有放回，仍在移去的地方",
+      gone: "已不在移去的地方（可能被清空或删掉了）",
       changed: "写入后被其他程序改过，保持不动",
       unreachable: "所在的盘现在没有连接，接上后再撤销一次",
       unreadable: "现在读不了（可能被其他程序占用），稍后再撤销一次",
@@ -188,9 +212,11 @@ export const t = {
       "not-xmp": "不含 XMP 数据",
       unsupported: "结构特殊，无法安全合并",
       "no-recycle-bin": "所在的盘没有回收站，留在原处",
-      "not-moved": "没能移入回收站，留在原处"
+      "not-moved": "没能移走，留在原处"
     } as Record<string, string>,
-    failed: "收尾没有完成"
+    failed: "收尾没有完成",
+    planChanged: "照片或标记在你确认之后变了，什么都没有动。请关闭后重新打开收尾，再看一遍数量。",
+    busy: "正在导入存储卡，或另一次收尾还没结束，什么都没有动。等它结束后再试。"
   },
   importCard: "从存储卡导入",
   card: {
@@ -239,9 +265,58 @@ export const t = {
       "verify-failed": "拷贝后读回的内容和卡上不一致，这份拷贝已丢弃"
     } as Record<string, string>,
     manifest: "校验记录",
-    busy: "另一张卡正在导入，完成后再试。"
+    busy: "另一张卡正在导入，完成后再试。",
+    moving: "收尾还没结束，结束后再导入。"
   },
   stackOf: (count: number) => `${count} 张连拍`,
+  review: {
+    title: "按组筛",
+    position: (index: number, total: number) => `第 ${index.toLocaleString()} 组 / 共 ${total.toLocaleString()} 组`,
+    decided: (count: number) => `已定 ${count.toLocaleString()} 组`,
+    keeping: (size: number, kept: number) => `这组 ${size} 张，留 ${kept} 张`,
+    single: (kept: boolean) => (kept ? "单张，留" : "单张，淘汰"),
+    by: { subject: "按主体评分排序", sharpness: "按清晰度排序" },
+    keep: "留",
+    reject: "淘汰",
+    byHand: "手动定的",
+    last: "已经是最后一组。按 Esc 回到印样，再按 F 收尾。",
+    first: "已经是第一组。",
+    nothing: "这个拍摄里没有照片。",
+    loadingFull: "正在载入原图…",
+    noFull: "原图打不开，这是放大的预览。",
+    keys: {
+      confirm: "确认这组",
+      fewerMore: "少留 / 多留一张",
+      move: "组内移动",
+      keepOne: "这张留",
+      rejectOne: "这张淘汰",
+      auto: "交回预选",
+      skip: "先不定，下一组",
+      full: "原图 1:1",
+      whole: "全幅 / 主体",
+      back: "回印样"
+    }
+  },
+  subject: {
+    title: "主体评分",
+    pending: "检测模型还没看到这张。预览都准备好之后，它会在后台一张张看。",
+    none: "这台电脑上没有检测模型，连拍按清晰度排序。",
+    category: { car: "车", people: "人", crowd: "人群", scene: "场景" } as Record<string, string>,
+    score: (score: number) => `${score} 分`,
+    parts: {
+      sharpness: "主体清晰",
+      crisp: "没有拖影",
+      size: "主体够大",
+      whole: "主体完整",
+      clear: "没被挡住",
+      exposure: "曝光"
+    } as Record<string, string>,
+    noBox: "没找到主体，按整幅画面评分。",
+    hint: "分数只用来给一组连拍排先后，留哪张由你决定。",
+    model: (name: string) => `检测模型：${name}`,
+    progress: (done: number, total: number) => `分析主体 ${done.toLocaleString()} / ${total.toLocaleString()}`,
+    failed: (reason: string) => `检测模型没能启动，连拍先按清晰度排序。（${reason}）`
+  },
   quality: {
     title: "清晰度速检",
     pending: "还在测量。缩略图生成时一起算，不用等。",

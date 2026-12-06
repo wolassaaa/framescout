@@ -47,6 +47,42 @@ pub struct FinishPlan {
     pub jpeg_only: u32,
     /// Why sidecars cannot be written, if they cannot.
     pub write_refused: Option<Refusal>,
+    /// A fingerprint of what was counted: every photo's marks and the files
+    /// of the rejected ones. [`Library::finish_confirmed`] runs only while
+    /// the shoot still gives the same one, so what happens is what was shown.
+    pub token: String,
+}
+
+/// The error of [`Library::finish_confirmed`] when the shoot is no longer
+/// what the confirmed plan counted.
+pub const PLAN_CHANGED: &str = "plan-changed";
+
+/// Where rejected photos are moved to.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Destination {
+    /// The folder `确定删除` at the root of the photos' volume: see
+    /// [`crate::holding`]. It has no size limit.
+    #[default]
+    Holding,
+    /// The Windows Recycle Bin, for runs that fit in it.
+    RecycleBin,
+}
+
+impl Destination {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Holding => "holding",
+            Self::RecycleBin => "bin",
+        }
+    }
+
+    fn from_stored(text: &str) -> Self {
+        match text {
+            "holding" => Self::Holding,
+            _ => Self::RecycleBin,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -56,6 +92,10 @@ pub struct FinishOptions {
     pub write_sidecars: bool,
     #[serde(default)]
     pub label_names: LabelNames,
+    /// Where the rejects go. The caller hands [`Library::finish`] the bin
+    /// that goes with it; it is recorded so that undo uses the same one.
+    #[serde(default)]
+    pub destination: Destination,
 }
 
 /// A photo or sidecar that was left as it was, and why: a short code where
@@ -114,6 +154,8 @@ pub struct FinishSummary {
     pub recycled_files: u32,
     pub recycled_bytes: u64,
     pub sidecars: u32,
+    /// Where the run moved its rejects.
+    pub destination: Destination,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -354,6 +396,10 @@ struct SidecarChange {
 /// before the next one starts, so a crash loses track of one run at most.
 const RECYCLE_CHUNK: usize = if cfg!(test) { 2 } else { 64 };
 
+/// The state of a `finish_files` row whose move was written down before it
+/// was made and has not been put on record since.
+const MOVING: i64 = 3;
+
 /// After this many runs in a row that moved nothing, the rest is left alone:
 /// whatever blocks these photos blocks the others too.
 const FRUITLESS_RUNS: usize = 3;
@@ -409,50 +455,106 @@ fn write_sidecar(path: &Path, before: Option<&[u8]>, bytes: &[u8]) -> Result<()>
     written
 }
 
-impl Library {
-    /// Counts what [`Library::finish`] would do, without changing anything.
-    pub fn finish_plan(&self, shoot_id: &str, bin: &dyn RecycleBin) -> Result<FinishPlan> {
-        let photos = self.photos(shoot_id)?;
-        let mut folders = Folders::default();
-        let mut volumes = Volumes::new(bin);
-        let mut plan = FinishPlan::default();
-        let mut rejects: Vec<PathBuf> = Vec::new();
-        for photo in &photos {
-            if photo.flag == -1 {
-                plan.rejected += 1;
-                let Some(files) = photo_files(&mut folders, photo) else {
-                    plan.missing += 1;
-                    continue;
-                };
-                for file in files.all() {
-                    plan.recycle_files += 1;
-                    plan.recycle_bytes += file_size(&file);
-                    rejects.push(file);
-                }
+/// Counts what finishing these photos would do, without changing anything.
+fn plan_of(photos: &[Photo], bin: &dyn RecycleBin) -> FinishPlan {
+    use std::fmt::Write as _;
+    let mut folders = Folders::default();
+    let mut volumes = Volumes::new(bin);
+    let mut plan = FinishPlan::default();
+    let mut rejects: Vec<PathBuf> = Vec::new();
+    let mut fingerprint = String::new();
+    for photo in photos {
+        let _ = writeln!(
+            fingerprint,
+            "{}:{}:{}:{}",
+            photo.id,
+            photo.flag,
+            photo.rating,
+            photo.color.as_deref().unwrap_or("")
+        );
+        if photo.flag == -1 {
+            plan.rejected += 1;
+            let Some(files) = photo_files(&mut folders, photo) else {
+                plan.missing += 1;
                 continue;
+            };
+            for file in files.all() {
+                plan.recycle_files += 1;
+                let size = file_size(&file);
+                plan.recycle_bytes += size;
+                let _ = writeln!(fingerprint, "{}:{size}", file.display());
+                rejects.push(file);
             }
-            if photo.flag == 1 {
-                plan.kept += 1;
-            } else {
-                plan.unflagged += 1;
-            }
-            match sidecar_target(&mut folders, photo, LabelNames::default()) {
-                SidecarTarget::Nothing => {}
-                SidecarTarget::JpegOnly => plan.jpeg_only += 1,
-                SidecarTarget::Write { path, exists, .. } => {
-                    plan.sidecars += 1;
-                    plan.sidecars_existing += u32::from(exists);
-                    if plan.write_refused.is_none() {
-                        plan.write_refused = volumes.of(&path).refuses_write(&path);
-                    }
+            continue;
+        }
+        if photo.flag == 1 {
+            plan.kept += 1;
+        } else {
+            plan.unflagged += 1;
+        }
+        match sidecar_target(&mut folders, photo, LabelNames::default()) {
+            SidecarTarget::Nothing => {}
+            SidecarTarget::JpegOnly => plan.jpeg_only += 1,
+            SidecarTarget::Write { path, exists, .. } => {
+                plan.sidecars += 1;
+                plan.sidecars_existing += u32::from(exists);
+                if plan.write_refused.is_none() {
+                    plan.write_refused = volumes.of(&path).refuses_write(&path);
                 }
             }
         }
-        plan.recycle_refused = volumes.refuses_recycle(&rejects);
-        Ok(plan)
+    }
+    plan.recycle_refused = volumes.refuses_recycle(&rejects);
+    plan.token = hash_hex(&fingerprint);
+    plan
+}
+
+impl Library {
+    /// Counts what [`Library::finish`] would do, without changing anything.
+    pub fn finish_plan(&self, shoot_id: &str, bin: &dyn RecycleBin) -> Result<FinishPlan> {
+        self.settle_moves()?;
+        Ok(plan_of(&self.photos(shoot_id)?, bin))
     }
 
-    /// Finishes a shoot. Call it only after the user has confirmed the plan.
+    /// Finishes a shoot as the user confirmed it: `token` is the one of the
+    /// plan they were shown. If a mark or a file has changed since (a card
+    /// import adding photos, a mark that did not get stored), nothing is
+    /// done and the error is [`PLAN_CHANGED`].
+    pub fn finish_confirmed(
+        &self,
+        shoot_id: &str,
+        options: &FinishOptions,
+        token: &str,
+        bin: &dyn RecycleBin,
+        progress: &dyn Fn(u32, u32),
+    ) -> Result<FinishReport> {
+        if self.shoot(shoot_id)?.is_none() {
+            return Err(anyhow!("unknown shoot {shoot_id}"));
+        }
+        self.settle_moves()?;
+        let photos = self.photos(shoot_id)?;
+        if plan_of(&photos, bin).token != token {
+            return Err(anyhow!(PLAN_CHANGED));
+        }
+        self.finish_photos(shoot_id, photos, options, bin, progress)
+    }
+
+    /// Where the run `batch_id` moved its rejects: undo must go through the
+    /// same place.
+    pub fn finish_destination(&self, batch_id: &str) -> Result<Destination> {
+        let stored: String = self
+            .db()
+            .query_row(
+                "SELECT destination FROM finish_batches WHERE id = ?1",
+                params![batch_id],
+                |row| row.get(0),
+            )
+            .map_err(|_| anyhow!("unknown finishing run {batch_id}"))?;
+        Ok(Destination::from_stored(&stored))
+    }
+
+    /// Finishes a shoot as it is now. The interface goes through
+    /// [`Library::finish_confirmed`].
     pub fn finish(
         &self,
         shoot_id: &str,
@@ -462,14 +564,27 @@ impl Library {
         if self.shoot(shoot_id)?.is_none() {
             return Err(anyhow!("unknown shoot {shoot_id}"));
         }
+        self.settle_moves()?;
         let photos = self.photos(shoot_id)?;
+        self.finish_photos(shoot_id, photos, options, bin, &|_, _| {})
+    }
+
+    fn finish_photos(
+        &self,
+        shoot_id: &str,
+        photos: Vec<Photo>,
+        options: &FinishOptions,
+        bin: &dyn RecycleBin,
+        progress: &dyn Fn(u32, u32),
+    ) -> Result<FinishReport> {
         let moment = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |elapsed| elapsed.as_nanos());
         let batch_id = hash_hex(&format!("{shoot_id}:{moment}"));
         self.db().execute(
-            "INSERT INTO finish_batches (id, shoot_id, created_at) VALUES (?1, ?2, ?3)",
-            params![batch_id, shoot_id, unix_now()],
+            "INSERT INTO finish_batches (id, shoot_id, created_at, destination)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![batch_id, shoot_id, unix_now(), options.destination.as_str()],
         )?;
 
         let mut report = FinishReport::default();
@@ -491,8 +606,8 @@ impl Library {
                 &photos,
                 &mut folders,
                 &mut volumes,
-                bin,
                 &mut report,
+                progress,
             )?;
         }
 
@@ -682,9 +797,10 @@ impl Library {
         photos: &[Photo],
         folders: &mut Folders,
         volumes: &mut Volumes,
-        bin: &dyn RecycleBin,
         report: &mut FinishReport,
+        progress: &dyn Fn(u32, u32),
     ) -> Result<()> {
+        let bin = volumes.bin;
         let mut groups: Vec<(&Photo, Vec<PathBuf>)> = Vec::new();
         for photo in photos.iter().filter(|photo| photo.flag == -1) {
             match photo_files(folders, photo) {
@@ -708,6 +824,8 @@ impl Library {
 
         let mut queue: VecDeque<&(&Photo, Vec<PathBuf>)> = groups.iter().collect();
         let mut fruitless = 0;
+        let total = groups.len() as u32;
+        progress(0, total);
         // The shell gets the run a part at a time, and what a part moved goes
         // on record before the next one starts: a crash in the middle of a
         // long run leaves everything before it undoable. The bin stops at the
@@ -721,6 +839,10 @@ impl Library {
                 .flat_map(|(_, files)| files.iter().cloned())
                 .collect();
             let sizes: Vec<u64> = files.iter().map(|file| file_size(file)).collect();
+            // A bin that can tell where a file will go has the move written
+            // down before it is made. If the app dies before the part is on
+            // record, `settle_moves` finds out which of them were made.
+            self.note_moving(batch_id, &part, &sizes, bin)?;
             let outcomes = bin.recycle(&files);
             // (photo, original path, where it is in the bin, size)
             let mut moved: Vec<(&str, PathBuf, String, u64)> = Vec::new();
@@ -814,6 +936,7 @@ impl Library {
                 return Err(error);
             }
 
+            progress(report.recycled_photos, total);
             fruitless = if whole == 0 { fruitless + 1 } else { 0 };
             let nothing_tried = unreached.len() == part.len();
             if stop || nothing_tried || fruitless >= FRUITLESS_RUNS {
@@ -827,19 +950,127 @@ impl Library {
         Ok(())
     }
 
+    /// Writes down, before a part of a run moves, the files of it whose place
+    /// in the bin can be told beforehand ([`RecycleBin::place`]).
+    fn note_moving(
+        &self,
+        batch_id: &str,
+        part: &[&(&Photo, Vec<PathBuf>)],
+        sizes: &[u64],
+        bin: &dyn RecycleBin,
+    ) -> Result<()> {
+        let mut noted: Vec<(&str, &Path, String, u64)> = Vec::new();
+        let mut at = 0;
+        for (photo, files) in part {
+            for file in files {
+                if let Some(place) = bin.place(file) {
+                    noted.push((photo.id.as_str(), file.as_path(), place, sizes[at]));
+                }
+                at += 1;
+            }
+        }
+        if noted.is_empty() {
+            return Ok(());
+        }
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        {
+            let mut insert = tx.prepare(
+                "INSERT INTO finish_files (batch_id, photo_id, original_path, bin_path, size, state)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            )?;
+            for (photo_id, original, place, size) in noted {
+                insert.execute(params![
+                    batch_id,
+                    photo_id,
+                    original.to_string_lossy(),
+                    place,
+                    size as i64,
+                    MOVING
+                ])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Settles the moves that were written down but never put on record,
+    /// because the app died or the library could not be written: a file that
+    /// is in the bin goes on record (and its photo is hidden when it is the
+    /// JPEG), so undo brings it back; a file still at its place is forgotten.
+    /// Files on a drive that is away wait for it. Moves no file.
+    pub fn settle_moves(&self) -> Result<()> {
+        let mut db = self.db();
+        let pending: Vec<(i64, String, String, String, String)> = db
+            .prepare(
+                "SELECT rowid, batch_id, photo_id, original_path, bin_path
+                 FROM finish_files WHERE state = ?1",
+            )?
+            .query_map(params![MOVING], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        if pending.is_empty() {
+            return Ok(());
+        }
+        let tx = db.transaction()?;
+        for (row, batch_id, photo_id, original, bin_path) in pending {
+            let original = Path::new(&original);
+            if !volume_is_there(original) {
+                continue;
+            }
+            match (original.try_exists(), Path::new(&bin_path).try_exists()) {
+                (Ok(true), _) => {
+                    tx.execute("DELETE FROM finish_files WHERE rowid = ?1", params![row])?;
+                }
+                (Ok(false), Ok(true)) => {
+                    tx.execute(
+                        "UPDATE finish_files SET state = 0 WHERE rowid = ?1",
+                        params![row],
+                    )?;
+                    let jpeg: Option<String> = tx
+                        .query_row(
+                            "SELECT jpeg_path FROM photos WHERE id = ?1",
+                            params![photo_id],
+                            |row| row.get(0),
+                        )
+                        .ok();
+                    if jpeg.is_some_and(|jpeg| Path::new(&jpeg) == original) {
+                        tx.execute(
+                            "UPDATE photos SET recycled_batch = ?1 WHERE id = ?2",
+                            params![batch_id, photo_id],
+                        )?;
+                    }
+                }
+                // At neither place, or not to be told now: it stays written down.
+                _ => {}
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Puts on record what one part of a run moved to the bin, and hides the
-    /// photos that went as a whole.
+    /// photos that went as a whole. What was written down before the move
+    /// ([`Library::note_moving`]) gives way to what happened.
     fn record_recycled(
         &self,
         batch_id: &str,
         moved: &[(&str, PathBuf, String, u64)],
         hidden: &[&str],
     ) -> Result<()> {
-        if moved.is_empty() && hidden.is_empty() {
-            return Ok(());
-        }
         let mut db = self.db();
         let tx = db.transaction()?;
+        tx.execute(
+            "DELETE FROM finish_files WHERE batch_id = ?1 AND state = ?2",
+            params![batch_id, MOVING],
+        )?;
         {
             let mut insert = tx.prepare(
                 "INSERT INTO finish_files (batch_id, photo_id, original_path, bin_path, size)
@@ -865,13 +1096,15 @@ impl Library {
 
     /// The most recent run of a shoot that still has something to take back.
     pub fn last_finish(&self, shoot_id: &str) -> Result<Option<FinishSummary>> {
+        self.settle_moves()?;
         let db = self.db();
         let mut statement = db.prepare(
             "SELECT b.id, b.created_at,
                     (SELECT COUNT(DISTINCT photo_id) FROM finish_files WHERE batch_id = b.id AND state = 0),
                     (SELECT COUNT(*) FROM finish_files WHERE batch_id = b.id AND state = 0),
                     (SELECT COALESCE(SUM(size), 0) FROM finish_files WHERE batch_id = b.id AND state = 0),
-                    (SELECT COUNT(*) FROM finish_sidecars WHERE batch_id = b.id AND state = 0)
+                    (SELECT COUNT(*) FROM finish_sidecars WHERE batch_id = b.id AND state = 0),
+                    b.destination
              FROM finish_batches b
              WHERE b.shoot_id = ?1 AND b.undone_at IS NULL
              ORDER BY b.created_at DESC, b.rowid DESC",
@@ -884,6 +1117,7 @@ impl Library {
                 recycled_files: row.get(3)?,
                 recycled_bytes: row.get::<_, i64>(4)? as u64,
                 sidecars: row.get(5)?,
+                destination: Destination::from_stored(&row.get::<_, String>(6)?),
             })
         })?;
         for row in rows {
@@ -900,6 +1134,7 @@ impl Library {
     /// a file whose place is taken stays in the bin, and a sidecar another
     /// program has changed since is left alone.
     pub fn undo_finish(&self, batch_id: &str, bin: &dyn RecycleBin) -> Result<UndoReport> {
+        self.settle_moves()?;
         let mut report = UndoReport::default();
         let mut retry = false;
 
@@ -1096,8 +1331,9 @@ mod tests {
     use image::{Rgb, RgbImage};
 
     use super::*;
+    use crate::holding::HoldingFolder;
     use crate::recycle::testing::{fixed_volume, FakeBin};
-    use crate::recycle::{DriveKind, SystemBin};
+    use crate::recycle::{DriveKind, SystemBin, Volume};
     use crate::MarkUpdate;
 
     /// An existing sidecar with keywords, Develop settings and a field from
@@ -1245,6 +1481,7 @@ mod tests {
         recycle: true,
         write_sidecars: true,
         label_names: LabelNames::Chinese,
+        destination: Destination::RecycleBin,
     };
 
     fn value(path: &Path, namespace: &str, name: &str) -> Option<String> {
@@ -1280,8 +1517,10 @@ mod tests {
                 sidecars_existing: 1,
                 jpeg_only: 1,
                 write_refused: None,
+                token: plan.token.clone(),
             }
         );
+        assert_eq!(plan.token.len(), 32);
         assert_eq!(shoot.files(), before);
     }
 
@@ -1791,5 +2030,324 @@ mod tests {
         );
         assert!(undone.complete);
         assert_eq!(shoot.files(), before);
+    }
+
+    #[test]
+    fn finish_refuses_when_the_plan_changed() {
+        let shoot = Shoot::new();
+        let bin = FakeBin::on(fixed_volume());
+        let plan = shoot.library.finish_plan(&shoot.id, &bin).unwrap();
+        // After the plan was shown, a reject is taken back.
+        let rejected = shoot
+            .library
+            .photos(&shoot.id)
+            .unwrap()
+            .into_iter()
+            .find(|photo| photo.flag == -1)
+            .unwrap();
+        shoot
+            .library
+            .apply_marks(&[MarkUpdate {
+                photo_id: rejected.id,
+                flag: 0,
+                rating: 0,
+                color: None,
+            }])
+            .unwrap();
+        let before = shoot.files();
+
+        let error = shoot
+            .library
+            .finish_confirmed(&shoot.id, &ALL, &plan.token, &bin, &|_, _| {})
+            .unwrap_err();
+
+        assert_eq!(error.to_string(), PLAN_CHANGED);
+        assert_eq!(shoot.files(), before);
+        assert_eq!(bin.runs(), 0);
+        assert!(shoot.library.last_finish(&shoot.id).unwrap().is_none());
+    }
+
+    #[test]
+    fn finish_runs_when_the_plan_is_the_one_shown() {
+        let shoot = Shoot::new();
+        let bin = FakeBin::on(fixed_volume());
+        let plan = shoot.library.finish_plan(&shoot.id, &bin).unwrap();
+
+        let report = shoot
+            .library
+            .finish_confirmed(&shoot.id, &ALL, &plan.token, &bin, &|_, _| {})
+            .unwrap();
+
+        assert_eq!(report.recycled_files, plan.recycle_files);
+    }
+
+    /// The shoot's folder standing in for a drive: the holding folder is
+    /// `<folder>\确定删除`.
+    fn holding(shoot: &Shoot) -> HoldingFolder {
+        HoldingFolder::on(Volume {
+            root: fs::canonicalize(shoot.folder.path()).unwrap(),
+            // A bin that is switched off and far too small: no matter here.
+            bin_disabled: true,
+            bin_capacity: Some(1),
+            ..fixed_volume()
+        })
+    }
+
+    const TO_HOLDING: FinishOptions = FinishOptions {
+        write_sidecars: false,
+        destination: Destination::Holding,
+        ..ALL
+    };
+
+    /// Every file under the shoot's folder, by its path below it, with its bytes.
+    fn tree(shoot: &Shoot) -> Vec<(String, Vec<u8>)> {
+        let root = shoot.folder.path();
+        let mut files: Vec<_> = walkdir::WalkDir::new(root)
+            .into_iter()
+            .map(|entry| entry.unwrap())
+            .filter(|entry| entry.file_type().is_file())
+            .map(|entry| {
+                let below = entry.path().strip_prefix(root).unwrap();
+                (
+                    below.to_string_lossy().replace('\\', "/"),
+                    fs::read(entry.path()).unwrap(),
+                )
+            })
+            .collect();
+        files.sort();
+        files
+    }
+
+    fn tree_names(shoot: &Shoot) -> Vec<String> {
+        tree(shoot).into_iter().map(|(name, _)| name).collect()
+    }
+
+    #[test]
+    fn a_rejected_photo_moves_whole_into_the_holding_folder_and_comes_back_whole() {
+        let shoot = Shoot::new();
+        let bin = holding(&shoot);
+        let before = tree(&shoot);
+        let plan = shoot.library.finish_plan(&shoot.id, &bin).unwrap();
+        // The size of the drive's bin does not come into it.
+        assert_eq!((plan.recycle_files, plan.recycle_refused), (4, None));
+        let seen = std::sync::Mutex::new(Vec::new());
+
+        let report = shoot
+            .library
+            .finish_confirmed(&shoot.id, &TO_HOLDING, &plan.token, &bin, &|done, total| {
+                seen.lock().unwrap().push((done, total))
+            })
+            .unwrap();
+
+        assert_eq!(
+            (report.recycled_photos, report.recycled_files),
+            (2, 4),
+            "{report:?}"
+        );
+        assert_eq!(seen.into_inner().unwrap(), vec![(0, 2), (2, 2)]);
+        // JPEG, RAW and sidecar of `a`, and the JPEG of `f`, under the same
+        // names in the holding folder; the other photos where they were.
+        assert_eq!(
+            tree_names(&shoot),
+            [
+                "framescout-test-b.CR3",
+                "framescout-test-b.JPG",
+                "framescout-test-c.JPG",
+                "framescout-test-d.CR3",
+                "framescout-test-d.JPG",
+                "framescout-test-d.xmp",
+                "framescout-test-e.CR3",
+                "framescout-test-e.JPG",
+                "确定删除/framescout-test-a.CR3",
+                "确定删除/framescout-test-a.JPG",
+                "确定删除/framescout-test-a.xmp",
+                "确定删除/framescout-test-f.JPG",
+            ]
+        );
+        let batch = report.batch_id.unwrap();
+        assert_eq!(
+            shoot.library.finish_destination(&batch).unwrap(),
+            Destination::Holding
+        );
+        let last = shoot.library.last_finish(&shoot.id).unwrap().unwrap();
+        assert_eq!(last.destination, Destination::Holding);
+
+        let undone = shoot.library.undo_finish(&batch, &bin).unwrap();
+
+        assert_eq!(undone.restored_files, 4, "{undone:?}");
+        assert_eq!(tree(&shoot), before);
+    }
+
+    #[test]
+    fn importing_again_does_not_bring_back_what_is_in_the_holding_folder() {
+        let shoot = Shoot::new();
+        let bin = holding(&shoot);
+        shoot.library.finish(&shoot.id, &TO_HOLDING, &bin).unwrap();
+        let shown = shoot.shown();
+        assert_eq!(shown.len(), 4);
+
+        let again = shoot.library.import_folder(shoot.folder.path()).unwrap();
+
+        assert_eq!(again.unreadable, 0);
+        assert_eq!(shoot.shown(), shown);
+        // The holding folder itself is refused, and makes no shoot.
+        let shoots = shoot.library.shoots().unwrap().len();
+        let inside = shoot
+            .library
+            .import_folder(&shoot.folder.path().join("确定删除"))
+            .unwrap_err();
+        assert!(inside.to_string().contains("holding-folder"), "{inside}");
+        assert_eq!(shoot.library.shoots().unwrap().len(), shoots);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_half_moved_photo_is_brought_back() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let shoot = Shoot::new();
+        let bin = holding(&shoot);
+        let before = tree(&shoot);
+        // The RAW of `a` is open in another program that shares nothing: its
+        // JPEG moves, then the RAW will not.
+        let locked = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(shoot.path("a.CR3"))
+            .unwrap();
+
+        let report = shoot.library.finish(&shoot.id, &TO_HOLDING, &bin).unwrap();
+        drop(locked);
+
+        // `a` is whole in its folder again and counted as not moved; `f` went.
+        assert_eq!(report.recycled_photos, 1, "{report:?}");
+        assert_eq!(report.recycle_failed.len(), 1, "{report:?}");
+        assert_eq!(report.recycle_failed[0].file_name, "framescout-test-a.CR3");
+        let names = tree_names(&shoot);
+        for name in ["a.JPG", "a.CR3", "a.xmp"] {
+            assert!(
+                names.contains(&format!("framescout-test-{name}")),
+                "{names:?}"
+            );
+        }
+        assert!(names.contains(&"确定删除/framescout-test-f.JPG".to_string()));
+        assert_eq!(names.len(), before.len());
+        assert!(shoot.shown().contains(&"framescout-test-a.JPG".to_string()));
+    }
+
+    /// A holding folder on which the app dies after so many files have moved.
+    struct DiesAfter {
+        inner: HoldingFolder,
+        left: std::sync::atomic::AtomicUsize,
+    }
+
+    impl RecycleBin for DiesAfter {
+        fn volume(&self, path: &Path) -> Volume {
+            self.inner.volume(path)
+        }
+
+        fn recycle(&self, files: &[PathBuf]) -> Vec<RecycleOutcome> {
+            use std::sync::atomic::Ordering;
+            files
+                .iter()
+                .flat_map(|file| {
+                    if self.left.load(Ordering::SeqCst) == 0 {
+                        panic!("the app dies in the middle of a part");
+                    }
+                    self.left.fetch_sub(1, Ordering::SeqCst);
+                    self.inner.recycle(std::slice::from_ref(file))
+                })
+                .collect()
+        }
+
+        fn restore(&self, entries: &[BinEntry]) -> Vec<RestoreOutcome> {
+            self.inner.restore(entries)
+        }
+
+        fn place(&self, file: &Path) -> Option<String> {
+            self.inner.place(file)
+        }
+    }
+
+    #[test]
+    fn a_run_that_dies_in_the_middle_of_a_part_leaves_nothing_off_the_record() {
+        let shoot = Shoot::new();
+        let before = tree(&shoot);
+        // The JPEG and the RAW of `a` move; its sidecar and `f` never do.
+        let bin = DiesAfter {
+            inner: holding(&shoot),
+            left: 2.into(),
+        };
+        let died = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            shoot.library.finish(&shoot.id, &TO_HOLDING, &bin)
+        }));
+        assert!(died.is_err());
+        let names = tree_names(&shoot);
+        assert!(names.contains(&"确定删除/framescout-test-a.JPG".to_string()));
+        assert!(names.contains(&"framescout-test-a.xmp".to_string()));
+
+        // The next time the app looks, both files are on record and `a`,
+        // whose JPEG is away, is not shown.
+        let last = shoot
+            .library
+            .last_finish(&shoot.id)
+            .unwrap()
+            .expect("what moved before the app died is on record");
+        assert_eq!(last.recycled_files, 2);
+        assert!(!shoot.shown().contains(&"framescout-test-a.JPG".to_string()));
+        assert!(shoot.shown().contains(&"framescout-test-f.JPG".to_string()));
+
+        let undone = shoot
+            .library
+            .undo_finish(&last.batch_id, &holding(&shoot))
+            .unwrap();
+
+        assert!(undone.complete, "{undone:?}");
+        assert_eq!(tree(&shoot), before);
+        assert!(shoot.shown().contains(&"framescout-test-a.JPG".to_string()));
+    }
+
+    #[test]
+    fn a_run_that_never_moved_a_file_it_wrote_down_forgets_it() {
+        let shoot = Shoot::new();
+        let before = tree(&shoot);
+        let bin = DiesAfter {
+            inner: holding(&shoot),
+            left: 0.into(),
+        };
+        let died = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            shoot.library.finish(&shoot.id, &TO_HOLDING, &bin)
+        }));
+        assert!(died.is_err());
+
+        assert_eq!(shoot.library.last_finish(&shoot.id).unwrap(), None);
+        assert_eq!(tree(&shoot), before);
+        assert_eq!(shoot.shown().len(), 6);
+        // And the run can be made again.
+        let report = shoot
+            .library
+            .finish(&shoot.id, &TO_HOLDING, &holding(&shoot))
+            .unwrap();
+        assert_eq!(report.recycled_files, 4, "{report:?}");
+    }
+
+    #[test]
+    fn a_run_larger_than_the_recycle_bin_goes_through_to_the_holding_folder() {
+        let shoot = Shoot::new();
+        let small_bin = Volume {
+            bin_capacity: Some(1),
+            ..fixed_volume()
+        };
+        let to_bin = shoot
+            .library
+            .finish_plan(&shoot.id, &FakeBin::on(small_bin))
+            .unwrap();
+        let to_holding = shoot
+            .library
+            .finish_plan(&shoot.id, &holding(&shoot))
+            .unwrap();
+
+        assert_eq!(to_bin.recycle_refused, Some(Refusal::TooLarge));
+        assert_eq!(to_holding.recycle_refused, None);
+        assert_eq!(to_holding.recycle_files, to_bin.recycle_files);
     }
 }

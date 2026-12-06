@@ -566,10 +566,9 @@ input:focus-visible {
 }
 
 .loupe-stage.is-zoomed {
-  display: block;
-  overflow: auto;
+  display: grid;
+  overflow: hidden;
   padding: 0;
-  cursor: zoom-out;
 }
 
 .loupe-stage.is-zoomed .loupe-image {
@@ -818,6 +817,228 @@ input:focus-visible {
   margin: 0;
   padding-left: 16px;
   color: var(--paper-dim);
+}
+
+.subject-parts {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  grid-template-columns: max-content 1fr 2.5em;
+  gap: 4px 10px;
+  align-items: center;
+  color: var(--paper-dim);
+}
+
+.subject-parts li {
+  display: contents;
+}
+
+.subject-bar {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--rule-strong);
+  overflow: hidden;
+}
+
+.subject-bar span {
+  display: block;
+  height: 100%;
+  background: var(--pencil);
+}
+
+.subject-box {
+  position: absolute;
+  border: 1.5px solid var(--pencil);
+  border-radius: 2px;
+  pointer-events: none;
+}
+
+.subject-box span {
+  position: absolute;
+  left: -1.5px;
+  bottom: 100%;
+  padding: 1px 6px;
+  font-size: 11px;
+  color: var(--pencil-ink);
+  background: var(--pencil);
+  white-space: nowrap;
+}
+
+/* Culling by burst */
+.review {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  background: #080706;
+}
+
+.review-head {
+  display: flex;
+  align-items: baseline;
+  gap: 18px;
+  padding: 10px 20px;
+  border-bottom: 1px solid var(--rule);
+}
+
+.review-position {
+  font-size: 12px;
+}
+
+.review-keeping {
+  color: var(--safe);
+}
+
+.review-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 232px;
+  min-height: 0;
+}
+
+.review-stage {
+  position: relative;
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+  min-width: 0;
+  min-height: 0;
+}
+
+.review-caption {
+  display: flex;
+  gap: 16px;
+  padding: 8px 20px;
+  font-size: 11px;
+  color: var(--paper-dim);
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.picture {
+  position: relative;
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  scrollbar-width: none;
+}
+
+.picture.is-enlarged {
+  cursor: grab;
+}
+
+.picture.is-enlarged:active {
+  cursor: grabbing;
+}
+
+.picture-sheet {
+  position: relative;
+  flex: none;
+  /* Centred while it fits; from the top left once it is larger, so every part can be reached. */
+  margin: auto;
+}
+
+.picture-sheet img {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.picture-sheet img.is-standin {
+  filter: blur(2px);
+}
+
+.picture-note {
+  position: absolute;
+  left: 20px;
+  top: 14px;
+  padding: 2px 8px;
+  font-size: 11px;
+  color: var(--paper-dim);
+  background: rgb(8 7 6 / 0.7);
+  pointer-events: none;
+}
+
+.review-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-left: 1px solid var(--rule);
+  overflow-y: auto;
+}
+
+.review-frame {
+  position: relative;
+  flex: none;
+  padding: 0;
+  border: 1px solid var(--rule);
+  border-radius: 3px;
+  background: var(--carbon-2);
+  overflow: hidden;
+}
+
+.review-frame img,
+.review-blank {
+  display: block;
+  width: 100%;
+  aspect-ratio: 3 / 2;
+  object-fit: cover;
+}
+
+.review-frame.is-rejected img {
+  opacity: 0.35;
+}
+
+.review-frame.is-focus {
+  outline: 2px solid var(--pencil);
+  outline-offset: 1px;
+}
+
+.review-frame.is-kept {
+  border-color: var(--safe);
+}
+
+.review-rank,
+.review-score,
+.review-way {
+  position: absolute;
+  padding: 1px 6px;
+  font-size: 11px;
+  background: rgb(8 7 6 / 0.72);
+}
+
+.review-rank {
+  left: 0;
+  top: 0;
+  color: var(--paper-faint);
+}
+
+.review-score {
+  right: 0;
+  top: 0;
+}
+
+.review-way {
+  left: 0;
+  bottom: 0;
+  color: var(--paper-faint);
+}
+
+.review-frame.is-kept .review-way {
+  color: var(--carbon-0);
+  background: var(--safe);
+}
+
+/* Decided by hand: a dot after the word. */
+.review-way i {
+  display: inline-block;
+  width: 5px;
+  height: 5px;
+  margin-left: 5px;
+  border-radius: 50%;
+  background: currentColor;
+  vertical-align: middle;
 }
 
 /* Key legend */
@@ -1650,6 +1871,17 @@ kbd {
 .finish-choice .faint {
   flex-basis: 100%;
   font-size: 12px;
+}
+
+.finish-held {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0;
+  color: var(--paper-dim);
+  font-size: 12px;
+  overflow-wrap: anywhere;
 }
 
 .finish-last {

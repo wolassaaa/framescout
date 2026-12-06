@@ -21,6 +21,7 @@ pub mod policy;
 pub mod profile;
 pub mod quality;
 pub mod scorecard;
+pub mod subject;
 
 use std::path::Path;
 
@@ -30,6 +31,7 @@ use serde::Serialize;
 
 pub use policy::{judge, Judgement, Preset, Reason, Verdict, MOTORSPORT};
 pub use quality::{Frame, PROXY_LONG_EDGE};
+pub use subject::{Subject, SUBJECT_VERSION};
 
 /// Bumped whenever the measures change, so stored ones are taken again.
 /// Thresholds can change freely: verdicts are worked out when photos load.

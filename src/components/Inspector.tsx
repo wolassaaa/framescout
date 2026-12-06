@@ -8,6 +8,8 @@ interface InspectorProps {
   photo: Photo | undefined;
   /** The sharpest frame of the photo's burst, if it is in one. */
   best: BurstBest | undefined;
+  /** The detector that scores this shoot, if there is one. */
+  subjectModel: string | null;
   /** Measured flip times in the loupe; null before the first flip. */
   flips: FlipSummary | null;
   onResetFlips: () => void;
@@ -15,9 +17,10 @@ interface InspectorProps {
 }
 
 /** A sheet that slides over the right edge; toggled with I. */
-export function Inspector({ photo, best, flips, onResetFlips, onClose }: InspectorProps) {
+export function Inspector({ photo, best, subjectModel, flips, onResetFlips, onClose }: InspectorProps) {
   if (!photo) return null;
   const score = photo.score;
+  const subject = photo.subject;
   const share = shareOfBest(photo, best);
   const exposure = [formatShutter(photo.exposureTime), formatAperture(photo.aperture), photo.iso ? `ISO ${photo.iso}` : null]
     .filter(Boolean)
@@ -58,6 +61,36 @@ export function Inspector({ photo, best, flips, onResetFlips, onClose }: Inspect
             </div>
           ))}
       </dl>
+      <section className="quality" aria-label={t.subject.title}>
+        <header>
+          <span>{t.subject.title}</span>
+        </header>
+        {subject ? (
+          <>
+            <p className="quality-verdict mono">
+              {t.subject.category[subject.category]}
+              {"  "}
+              {t.subject.score(subject.score)}
+            </p>
+            <ul className="subject-parts">
+              {subject.parts.map((part) => (
+                <li key={part.part}>
+                  <span>{t.subject.parts[part.part]}</span>
+                  <span className="subject-bar" aria-hidden>
+                    <span style={{ width: `${Math.round(part.value * 100)}%` }} />
+                  </span>
+                  <span className="mono faint">{part.lost >= 0.5 ? `−${Math.round(part.lost)}` : ""}</span>
+                </li>
+              ))}
+            </ul>
+            {!subject.box && <p className="faint">{t.subject.noBox}</p>}
+            <p className="faint">{t.subject.hint}</p>
+          </>
+        ) : (
+          <p className="faint">{subjectModel ? t.subject.pending : t.subject.none}</p>
+        )}
+        {subjectModel && <p className="faint">{t.subject.model(subjectModel)}</p>}
+      </section>
       <section className="quality" aria-label={t.quality.title}>
         <header>
           <span>{t.quality.title}</span>

@@ -210,6 +210,12 @@ pub trait RecycleBin: Send + Sync {
     fn recycle(&self, files: &[PathBuf]) -> Vec<RecycleOutcome>;
     /// One outcome per entry, in order.
     fn restore(&self, entries: &[BinEntry]) -> Vec<RestoreOutcome>;
+    /// Where [`RecycleBin::recycle`] would put `file`, when that can be told
+    /// before the move. A bin that answers has its moves written down before
+    /// they are made, so a run that dies half way leaves nothing off the record.
+    fn place(&self, _file: &Path) -> Option<String> {
+        None
+    }
 }
 
 /// The real Recycle Bin.

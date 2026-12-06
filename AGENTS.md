@@ -13,7 +13,7 @@ The v1 code is preserved under the git tag `legacy-v1`. `reference/` keeps its f
 ## Non-negotiables
 
 - Source files are read-only during import, browsing, analysis and tagging. Nothing is written next to a photo except XMP sidecars after explicit confirmation.
-- Never permanently delete. Removing rejects means moving the JPEG, its RAW and its sidecar to the Windows Recycle Bin, only after the user confirms a batch, and it must be undoable. Never delete or modify files on a memory card.
+- Never permanently delete. Removing rejects means moving the JPEG, its RAW and its sidecar, only after the user confirms a batch, to the holding folder `确定删除` at the root of the same volume (or to the Windows Recycle Bin when the user picks it). The move must be undoable. FrameScout never deletes anything inside the holding folder; the user empties it. Never delete or modify files on a memory card.
 - Display and analysis use the camera JPEG. RAW files are paired by name only; do not decode RAW. (Extracting a RAW's embedded preview for RAW-only shoots is a later, separately planned step.)
 - Local-first. Cloud analysis is opt-in, clearly labelled, sends only downscaled JPEG proxies within a budget, and never sends faces, RAW, paths or EXIF. API keys go to Windows Credential Manager.
 - AI only proposes. Every suggestion shows its reason and can be reversed in one action; a human decision always wins.

@@ -12,11 +12,11 @@ use rayon::prelude::*;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
-use crate::analyze::{self, Frame, Score, MEASURE_VERSION, MOTORSPORT};
+use crate::analyze::{self, Frame, Score, Subject, MEASURE_VERSION, MOTORSPORT, SUBJECT_VERSION};
 use crate::bursts::assign_bursts;
 use crate::derive::{self, DerivedKind};
 use crate::meta::{read_meta, PhotoMeta};
-use crate::scan::{scan_folder, ScannedPhoto};
+use crate::scan::{scan_folder, ScanResult, ScannedPhoto};
 
 const MIGRATIONS: &[&str] = &[
     r#"
@@ -73,7 +73,8 @@ CREATE TABLE finish_files (
     original_path TEXT NOT NULL,
     bin_path      TEXT NOT NULL,
     size          INTEGER NOT NULL,
-    -- 0 in the bin, 1 back in place, 2 no longer in the bin
+    -- 0 in the bin, 1 back in place, 2 no longer in the bin,
+    -- 3 written down before the move and not settled since
     state         INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX finish_files_by_batch ON finish_files(batch_id);
@@ -109,6 +110,29 @@ CREATE TABLE measures (
     r#"
 ALTER TABLE measures ADD COLUMN crisp REAL NOT NULL DEFAULT 0;
 "#,
+    // Where a finishing run moved its rejects: the Recycle Bin (every run
+    // before this column) or the holding folder. Undo goes the same way.
+    r#"
+ALTER TABLE finish_batches ADD COLUMN destination TEXT NOT NULL DEFAULT 'bin';
+"#,
+    // What the subject detector and the scorecard made of a photo. Like the
+    // measures, a result belongs to one version of the file (derive_key) and
+    // of the analysis; `model` is the detector that looked. `parts` is JSON.
+    r#"
+CREATE TABLE subjects (
+    photo_id   TEXT PRIMARY KEY REFERENCES photos(id) ON DELETE CASCADE,
+    derive_key TEXT NOT NULL,
+    version    INTEGER NOT NULL,
+    model      TEXT NOT NULL,
+    category   TEXT NOT NULL,
+    score      INTEGER NOT NULL,
+    box_x      REAL,
+    box_y      REAL,
+    box_w      REAL,
+    box_h      REAL,
+    parts      TEXT NOT NULL
+);
+"#,
 ];
 
 /// Colour labels, matching Lightroom's names so they can be written to XMP.
@@ -141,6 +165,9 @@ pub struct Shoot {
     pub last_captured: Option<String>,
     /// Thumbnail of the first photo, once it exists.
     pub cover_path: Option<String>,
+    /// Folders and files the import that returned this value could not
+    /// read. With any, the import dropped no photo from the shoot. Not stored.
+    pub unreadable: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -163,8 +190,20 @@ pub struct Photo {
     pub burst_size: u32,
     /// The quick pass's sharpness and suggestion, once measured.
     pub score: Option<Score>,
+    /// What the subject detector made of the photo, once it has looked.
+    pub subject: Option<Subject>,
     #[serde(flatten)]
     pub meta: PhotoMeta,
+}
+
+/// A photo the subject detector has yet to look at.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubjectJob {
+    pub photo_id: String,
+    pub jpeg: PathBuf,
+    pub orientation: u16,
+    /// The version of the file the result will belong to.
+    pub derive_key: String,
 }
 
 /// A photo made ready to show: its cached images and its score.
@@ -177,6 +216,10 @@ pub struct Prepared {
 
 pub struct Library {
     db: Mutex<Connection>,
+    /// A second connection for listing shoots and photos. In WAL mode a
+    /// reader does not wait for a writer, so the interface can load a shoot
+    /// while an import or a finishing run holds `db` for a long transaction.
+    reader: Mutex<Connection>,
     data_dir: PathBuf,
     cache_dir: PathBuf,
 }
@@ -188,12 +231,23 @@ impl Library {
             Connection::open(data_dir.join("library.sqlite")).context("open library database")?;
         connection.pragma_update(None, "journal_mode", "WAL")?;
         connection.pragma_update(None, "foreign_keys", "ON")?;
+        connection.busy_timeout(DB_BUSY_TIMEOUT)?;
         migrate(&mut connection)?;
-        Ok(Self {
+        let reader =
+            Connection::open(data_dir.join("library.sqlite")).context("open library database")?;
+        reader.busy_timeout(DB_BUSY_TIMEOUT)?;
+        reader.pragma_update(None, "query_only", "ON")?;
+        let library = Self {
             db: Mutex::new(connection),
+            reader: Mutex::new(reader),
             data_dir: data_dir.to_path_buf(),
             cache_dir: data_dir.join("cache"),
-        })
+        };
+        // Moves a run wrote down and never recorded, because the app died.
+        // Failing here must not keep the library shut: it is tried again
+        // before the next run, undo or look at the last run.
+        let _ = library.settle_moves();
+        Ok(library)
     }
 
     /// Where the library keeps its own files. Never a photo folder.
@@ -208,14 +262,40 @@ impl Library {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
+    fn reader(&self) -> std::sync::MutexGuard<'_, Connection> {
+        self.reader
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
     /// Scans `root`, reads EXIF in parallel and records every JPEG (with its
     /// RAW partner, if any). Re-importing the same folder refreshes it.
     pub fn import_folder(&self, root: &Path) -> Result<Shoot> {
         let root = canonical_folder(root)?;
+        // Its photos were rejected and moved out of their shoots.
+        if crate::holding::in_holding(&root) {
+            anyhow::bail!("holding-folder");
+        }
         let scan = scan_folder(&root);
-        let shoot_id = self.record(&root, scan.photos, Some(scan.raw_only.len()))?;
-        self.shoot(&shoot_id)?
-            .context("shoot vanished after import")
+        self.import_scanned(&root, scan)
+    }
+
+    /// Records a full scan of `root` (a resolved path). A scan that could
+    /// not read everything adds and refreshes photos but drops none: a photo
+    /// the scan did not see may be in a folder it could not open, and
+    /// dropping it would take its decisions with it.
+    pub(crate) fn import_scanned(&self, root: &Path, scan: ScanResult) -> Result<Shoot> {
+        let (shoot_id, unreadable) = self.record(
+            root,
+            scan.photos,
+            Some(scan.raw_only.len()),
+            scan.unreadable.len(),
+        )?;
+        let mut shoot = self
+            .shoot(&shoot_id)?
+            .context("shoot vanished after import")?;
+        shoot.unreadable = unreadable as u32;
+        Ok(shoot)
     }
 
     /// Adds photos that have just landed in `root` (a card import in
@@ -225,7 +305,7 @@ impl Library {
     /// resolved by the file system, as the card import gives them.
     pub fn add_photos(&self, root: &Path, photos: Vec<ScannedPhoto>) -> Result<Shoot> {
         let root = canonical_folder(root)?;
-        let shoot_id = self.record(&root, photos, None)?;
+        let (shoot_id, _) = self.record(&root, photos, None, 0)?;
         self.shoot(&shoot_id)?
             .context("shoot vanished after import")
     }
@@ -237,12 +317,17 @@ impl Library {
 
     /// Records `photos` in the shoot of `root`. With `raw_only` (a full scan),
     /// photos no longer in the folder drop out; without it, nothing is dropped.
+    /// `unreadable` is how much of the folder the scan could not read. Returns
+    /// the shoot's id and what could not be read, the photos whose file could
+    /// not be looked at here included; when that is not 0 nothing drops out.
     fn record(
         &self,
         root: &Path,
         photos: Vec<ScannedPhoto>,
         raw_only: Option<usize>,
-    ) -> Result<String> {
+        unreadable: usize,
+    ) -> Result<(String, usize)> {
+        let scanned = photos.len();
         let records: Vec<(String, ScannedPhoto, u64, i64, PhotoMeta)> = photos
             .into_par_iter()
             .filter_map(|photo| {
@@ -256,6 +341,8 @@ impl Library {
                 Some((path_key(&photo.jpeg), photo, metadata.len(), modified, meta))
             })
             .collect();
+
+        let unreadable = unreadable + (scanned - records.len());
 
         let root_text = root.to_string_lossy().into_owned();
         let shoot_id = hash_hex(&root_text);
@@ -276,7 +363,7 @@ impl Library {
                 raw_only.map(|count| count as i64)
             ],
         )?;
-        if raw_only.is_some() {
+        if raw_only.is_some() && unreadable == 0 {
             // Photos removed from the folder since the last import drop out;
             // everything else keeps its decisions. Photos FrameScout moved to
             // the Recycle Bin stay on record so that undo brings them back whole.
@@ -291,13 +378,15 @@ impl Library {
             }
         }
         {
-            // File facts are refreshed; flag, rating and colour are left alone.
+            // File facts are refreshed; flag, rating and colour are left
+            // alone, and so is the shoot: a photo imported with its camera
+            // folder stays there when the folder above is imported later.
             let mut insert = tx.prepare(
                 "INSERT INTO photos (id, shoot_id, jpeg_path, raw_path, file_size, modified_at, derive_key,
                     captured_at, camera, lens, focal_length, exposure_time, aperture, iso, width, height, orientation)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
                  ON CONFLICT(id) DO UPDATE SET
-                    shoot_id = excluded.shoot_id, jpeg_path = excluded.jpeg_path,
+                    jpeg_path = excluded.jpeg_path,
                     raw_path = excluded.raw_path, file_size = excluded.file_size,
                     modified_at = excluded.modified_at, derive_key = excluded.derive_key,
                     captured_at = excluded.captured_at, camera = excluded.camera,
@@ -333,11 +422,11 @@ impl Library {
             }
         }
         tx.commit()?;
-        Ok(shoot_id)
+        Ok((shoot_id, unreadable))
     }
 
     pub fn shoots(&self) -> Result<Vec<Shoot>> {
-        let db = self.db();
+        let db = self.reader();
         let mut statement = db.prepare(&format!(
             "{SHOOT_SELECT} GROUP BY s.id ORDER BY s.imported_at DESC"
         ))?;
@@ -365,7 +454,7 @@ impl Library {
     }
 
     pub fn shoot(&self, id: &str) -> Result<Option<Shoot>> {
-        let db = self.db();
+        let db = self.reader();
         let shoot = db
             .query_row(
                 &format!("{SHOOT_SELECT} WHERE s.id = ?1 GROUP BY s.id"),
@@ -384,70 +473,19 @@ impl Library {
 
     /// Photos in capture order; files without a capture time sort by name at the end.
     pub fn photos(&self, shoot_id: &str) -> Result<Vec<Photo>> {
-        let db = self.db();
-        let mut statement = db.prepare(
-            "SELECT photos.id, shoot_id, jpeg_path, raw_path, file_size, photos.derive_key, captured_at, camera, lens,
-                    focal_length, exposure_time, aperture, iso, width, height, orientation,
-                    flag, rating, color, m.peak, m.whole, m.shadow_clip, m.highlight_clip, m.crisp
-             FROM photos
-             LEFT JOIN measures m ON m.photo_id = photos.id
-                AND m.derive_key = photos.derive_key AND m.version = ?2
-             WHERE shoot_id = ?1 AND recycled_batch IS NULL
-             ORDER BY captured_at IS NULL, captured_at, jpeg_path",
-        )?;
-        let rows = statement.query_map(params![shoot_id, MEASURE_VERSION], |row| {
-            let jpeg_path: String = row.get(2)?;
-            let derive_key: String = row.get(5)?;
-            let exposure_time: Option<f64> = row.get(10)?;
-            let frame = match row.get::<_, Option<f64>>(19)? {
-                Some(peak) => Some(Frame {
-                    peak,
-                    whole: row.get(20)?,
-                    shadow_clip: row.get(21)?,
-                    highlight_clip: row.get(22)?,
-                    crisp: row.get(23)?,
-                }),
-                None => None,
-            };
-            Ok((
-                Photo {
-                    id: row.get(0)?,
-                    shoot_id: row.get(1)?,
-                    file_name: Path::new(&jpeg_path)
-                        .file_name()
-                        .map(|name| name.to_string_lossy().into_owned())
-                        .unwrap_or_default(),
-                    jpeg_path,
-                    raw_path: row.get(3)?,
-                    file_size: row.get::<_, i64>(4)? as u64,
-                    thumb_path: String::new(),
-                    preview_path: String::new(),
-                    thumb_ready: false,
-                    flag: row.get(16)?,
-                    rating: row.get(17)?,
-                    color: row.get(18)?,
-                    burst: 0,
-                    burst_size: 1,
-                    score: frame.map(|frame| Score::new(&frame, exposure_time, &MOTORSPORT)),
-                    meta: PhotoMeta {
-                        captured_at: row.get(6)?,
-                        camera: row.get(7)?,
-                        lens: row.get(8)?,
-                        focal_length: row.get(9)?,
-                        exposure_time,
-                        aperture: row.get(11)?,
-                        iso: row.get(12)?,
-                        width: row.get(13)?,
-                        height: row.get(14)?,
-                        orientation: row.get(15)?,
-                    },
-                },
-                derive_key,
-            ))
-        })?;
-        let mut photos = Vec::new();
-        for row in rows {
-            let (mut photo, key) = row?;
+        let listed: Vec<(Photo, String)> = {
+            let db = self.reader();
+            let mut statement = db.prepare(PHOTOS_SELECT)?;
+            let rows = statement.query_map(
+                params![shoot_id, MEASURE_VERSION, SUBJECT_VERSION],
+                photo_from_row,
+            )?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        // The cache is looked at after the database is let go: thousands of
+        // file checks must not hold up whoever needs it next.
+        let mut photos = Vec::with_capacity(listed.len());
+        for (mut photo, key) in listed {
             let thumb = self.derived_path(&key, DerivedKind::Thumb);
             photo.thumb_ready = thumb.exists();
             photo.thumb_path = thumb.to_string_lossy().into_owned();
@@ -459,6 +497,59 @@ impl Library {
         }
         assign_bursts(&mut photos);
         Ok(photos)
+    }
+
+    /// The shoot's photos that `model` has not looked at in their current
+    /// version, in the order they are shown.
+    pub fn subjects_pending(&self, shoot_id: &str, model: &str) -> Result<Vec<SubjectJob>> {
+        let db = self.reader();
+        let mut statement = db.prepare(
+            "SELECT p.id, p.jpeg_path, p.orientation, p.derive_key
+             FROM photos p
+             LEFT JOIN subjects s ON s.photo_id = p.id AND s.derive_key = p.derive_key
+                AND s.version = ?2 AND s.model = ?3
+             WHERE p.shoot_id = ?1 AND p.recycled_batch IS NULL AND s.photo_id IS NULL
+             ORDER BY p.captured_at IS NULL, p.captured_at, p.jpeg_path",
+        )?;
+        let rows = statement.query_map(params![shoot_id, SUBJECT_VERSION, model], |row| {
+            Ok(SubjectJob {
+                photo_id: row.get(0)?,
+                jpeg: PathBuf::from(row.get::<_, String>(1)?),
+                orientation: row.get(2)?,
+                derive_key: row.get(3)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Keeps what `model` made of a photo, in place of any earlier result.
+    pub fn store_subject(&self, job: &SubjectJob, model: &str, subject: &Subject) -> Result<()> {
+        let category = serde_json::to_value(subject.category)?;
+        let area = subject.area.map(|area| area.map(f64::from));
+        self.db().execute(
+            "INSERT INTO subjects (photo_id, derive_key, version, model, category, score,
+                                   box_x, box_y, box_w, box_h, parts)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+             ON CONFLICT(photo_id) DO UPDATE SET derive_key = excluded.derive_key,
+                version = excluded.version, model = excluded.model,
+                category = excluded.category, score = excluded.score,
+                box_x = excluded.box_x, box_y = excluded.box_y,
+                box_w = excluded.box_w, box_h = excluded.box_h, parts = excluded.parts",
+            params![
+                job.photo_id,
+                job.derive_key,
+                SUBJECT_VERSION,
+                model,
+                category.as_str().unwrap_or_default(),
+                subject.score,
+                area.map(|area| area[0]),
+                area.map(|area| area[1]),
+                area.map(|area| area[2]),
+                area.map(|area| area[3]),
+                serde_json::to_string(&subject.parts)?,
+            ],
+        )?;
+        Ok(())
     }
 
     /// Stores decisions for several photos in one transaction: all or none.
@@ -644,6 +735,98 @@ const SHOOT_SELECT: &str = "SELECT s.id, s.root, s.name, s.imported_at, s.raw_on
         COUNT(p.id), COUNT(p.raw_path), MIN(p.captured_at), MAX(p.captured_at)
     FROM shoots s LEFT JOIN photos p ON p.shoot_id = s.id AND p.recycled_batch IS NULL";
 
+/// How long a statement waits for another connection's write to finish.
+const DB_BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// A shoot's photos in capture order with their current measures and
+/// subject; `?1` is the shoot, `?2` the measure version, `?3` the subject
+/// version.
+const PHOTOS_SELECT: &str = "SELECT photos.id, shoot_id, jpeg_path, raw_path, file_size, photos.derive_key, captured_at, camera, lens,
+                    focal_length, exposure_time, aperture, iso, width, height, orientation,
+                    flag, rating, color, m.peak, m.whole, m.shadow_clip, m.highlight_clip, m.crisp,
+                    s.category, s.score, s.box_x, s.box_y, s.box_w, s.box_h, s.parts
+             FROM photos
+             LEFT JOIN measures m ON m.photo_id = photos.id
+                AND m.derive_key = photos.derive_key AND m.version = ?2
+             LEFT JOIN subjects s ON s.photo_id = photos.id
+                AND s.derive_key = photos.derive_key AND s.version = ?3
+             WHERE shoot_id = ?1 AND recycled_batch IS NULL
+             ORDER BY captured_at IS NULL, captured_at, jpeg_path";
+
+/// A row of [`PHOTOS_SELECT`]: the photo without its cache paths, and its
+/// cache key.
+fn photo_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<(Photo, String)> {
+    let jpeg_path: String = row.get(2)?;
+    let derive_key: String = row.get(5)?;
+    let exposure_time: Option<f64> = row.get(10)?;
+    let frame = match row.get::<_, Option<f64>>(19)? {
+        Some(peak) => Some(Frame {
+            peak,
+            whole: row.get(20)?,
+            shadow_clip: row.get(21)?,
+            highlight_clip: row.get(22)?,
+            crisp: row.get(23)?,
+        }),
+        None => None,
+    };
+    // A result that cannot be read (written by another build) counts as
+    // none: the photo is looked at again.
+    let subject = row
+        .get::<_, Option<String>>(24)?
+        .and_then(|category| serde_json::from_value(serde_json::Value::String(category)).ok())
+        .and_then(|category| {
+            let parts: String = row.get(30).ok()?;
+            let side = |column| row.get::<_, Option<f64>>(column).ok().flatten();
+            Some(Subject {
+                category,
+                score: row.get(25).ok()?,
+                area: match (side(26), side(27), side(28), side(29)) {
+                    (Some(x), Some(y), Some(w), Some(h)) => {
+                        Some([x as f32, y as f32, w as f32, h as f32])
+                    }
+                    _ => None,
+                },
+                parts: serde_json::from_str(&parts).ok()?,
+            })
+        });
+    Ok((
+        Photo {
+            id: row.get(0)?,
+            shoot_id: row.get(1)?,
+            file_name: Path::new(&jpeg_path)
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            jpeg_path,
+            raw_path: row.get(3)?,
+            file_size: row.get::<_, i64>(4)? as u64,
+            thumb_path: String::new(),
+            preview_path: String::new(),
+            thumb_ready: false,
+            flag: row.get(16)?,
+            rating: row.get(17)?,
+            color: row.get(18)?,
+            burst: 0,
+            burst_size: 1,
+            score: frame.map(|frame| Score::new(&frame, exposure_time, &MOTORSPORT)),
+            subject,
+            meta: PhotoMeta {
+                captured_at: row.get(6)?,
+                camera: row.get(7)?,
+                lens: row.get(8)?,
+                focal_length: row.get(9)?,
+                exposure_time,
+                aperture: row.get(11)?,
+                iso: row.get(12)?,
+                width: row.get(13)?,
+                height: row.get(14)?,
+                orientation: row.get(15)?,
+            },
+        },
+        derive_key,
+    ))
+}
+
 fn shoot_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Shoot> {
     Ok(Shoot {
         id: row.get(0)?,
@@ -656,6 +839,7 @@ fn shoot_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Shoot> {
         first_captured: row.get(7)?,
         last_captured: row.get(8)?,
         cover_path: None,
+        unreadable: 0,
     })
 }
 
@@ -991,6 +1175,207 @@ mod tests {
         assert_eq!(
             (photo.flag, photo.rating, photo.color.clone()),
             (0, 0, None)
+        );
+    }
+
+    #[test]
+    fn importing_a_parent_folder_does_not_take_photos_from_a_child_shoot() {
+        let photos_dir = tempfile::tempdir().unwrap();
+        let data_dir = tempfile::tempdir().unwrap();
+        let child = photos_dir.path().join("100EOSR5");
+        fs::create_dir(&child).unwrap();
+        jpeg(&child.join("a.jpg"));
+        jpeg(&child.join("b.jpg"));
+        jpeg(&photos_dir.path().join("c.jpg"));
+        let library = Library::open(data_dir.path()).unwrap();
+        let shoot = library.import_folder(&child).unwrap();
+        let photos = library.photos(&shoot.id).unwrap();
+        library
+            .apply_marks(&[mark(&photos[0].id, -1, 0, None)])
+            .unwrap();
+
+        let parent = library.import_folder(photos_dir.path()).unwrap();
+
+        let photos = library.photos(&shoot.id).unwrap();
+        assert_eq!(photos.len(), 2);
+        assert_eq!(photos[0].flag, -1);
+        assert_eq!(library.photos(&parent.id).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn the_holding_folder_is_not_imported_as_a_shoot() {
+        let photos_dir = tempfile::tempdir().unwrap();
+        let data_dir = tempfile::tempdir().unwrap();
+        let held = photos_dir
+            .path()
+            .join(crate::holding::HOLDING_DIR)
+            .join("f1");
+        fs::create_dir_all(&held).unwrap();
+        jpeg(&held.join("a.jpg"));
+        let library = Library::open(data_dir.path()).unwrap();
+
+        let refused = library.import_folder(&held).unwrap_err();
+
+        assert!(refused.to_string().contains("holding-folder"), "{refused}");
+        assert!(library.shoots().unwrap().is_empty());
+    }
+
+    #[test]
+    fn photos_can_be_read_while_a_write_transaction_is_open() {
+        let photos_dir = tempfile::tempdir().unwrap();
+        let data_dir = tempfile::tempdir().unwrap();
+        jpeg(&photos_dir.path().join("a.jpg"));
+        let library = std::sync::Arc::new(Library::open(data_dir.path()).unwrap());
+        let shoot = library.import_folder(photos_dir.path()).unwrap();
+        let (sender, receiver) = std::sync::mpsc::channel();
+
+        let writer = library.db();
+        writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let (reader, id) = (library.clone(), shoot.id.clone());
+        std::thread::spawn(move || {
+            let _ = sender.send(reader.photos(&id).map(|photos| photos.len()).ok());
+        });
+        let read = receiver.recv_timeout(std::time::Duration::from_secs(1));
+        writer.execute_batch("ROLLBACK").unwrap();
+        drop(writer);
+
+        assert_eq!(read, Ok(Some(1)));
+    }
+
+    #[test]
+    fn reimport_with_unreadable_folder_keeps_every_mark() {
+        let photos_dir = tempfile::tempdir().unwrap();
+        let data_dir = tempfile::tempdir().unwrap();
+        for folder in ["100EOSR5", "101EOSR5"] {
+            fs::create_dir(photos_dir.path().join(folder)).unwrap();
+            for name in ["a.jpg", "b.jpg", "c.jpg"] {
+                jpeg(&photos_dir.path().join(folder).join(name));
+            }
+        }
+        let library = Library::open(data_dir.path()).unwrap();
+        let shoot = library.import_folder(photos_dir.path()).unwrap();
+        let marks: Vec<MarkUpdate> = library
+            .photos(&shoot.id)
+            .unwrap()
+            .iter()
+            .map(|photo| mark(&photo.id, -1, 3, Some("red")))
+            .collect();
+        library.apply_marks(&marks).unwrap();
+
+        // The drive drops out while the second folder is being listed: the
+        // scan returns the first folder's photos and says what it missed.
+        let root = fs::canonicalize(photos_dir.path()).unwrap();
+        let mut scan = scan_folder(&root);
+        scan.photos
+            .retain(|photo| photo.jpeg.parent().unwrap().ends_with("100EOSR5"));
+        scan.unreadable.push(root.join("101EOSR5"));
+        let again = library.import_scanned(&root, scan).unwrap();
+
+        assert_eq!(again.unreadable, 1);
+        let photos = library.photos(&shoot.id).unwrap();
+        assert_eq!(photos.len(), 6);
+        assert!(photos.iter().all(
+            |photo| (photo.flag, photo.rating, photo.color.as_deref()) == (-1, 3, Some("red"))
+        ));
+    }
+
+    #[test]
+    fn a_photo_that_cannot_be_looked_at_stops_photos_dropping_out() {
+        let photos_dir = tempfile::tempdir().unwrap();
+        let data_dir = tempfile::tempdir().unwrap();
+        jpeg(&photos_dir.path().join("a.jpg"));
+        jpeg(&photos_dir.path().join("b.jpg"));
+        let library = Library::open(data_dir.path()).unwrap();
+        let shoot = library.import_folder(photos_dir.path()).unwrap();
+
+        // Listed by the scan, gone (or unreachable) when its facts are read.
+        let root = fs::canonicalize(photos_dir.path()).unwrap();
+        let mut scan = scan_folder(&root);
+        scan.photos.retain(|photo| photo.jpeg.ends_with("a.jpg"));
+        scan.photos.push(ScannedPhoto {
+            jpeg: root.join("vanished.jpg"),
+            raw: None,
+        });
+        let again = library.import_scanned(&root, scan).unwrap();
+
+        assert_eq!(again.unreadable, 1);
+        assert_eq!(library.photos(&shoot.id).unwrap().len(), 2);
+    }
+
+    fn a_subject(score: u8) -> Subject {
+        Subject {
+            category: analyze::scorecard::Category::Car,
+            score,
+            area: Some([0.25, 0.25, 0.5, 0.5]),
+            parts: vec![analyze::scorecard::Scored {
+                part: analyze::scorecard::Part::Crisp,
+                value: 0.5,
+                points: 15.0,
+                lost: 15.0,
+            }],
+        }
+    }
+
+    #[test]
+    fn subject_results_are_stored_once_per_version() {
+        let photos_dir = tempfile::tempdir().unwrap();
+        let data_dir = tempfile::tempdir().unwrap();
+        jpeg(&photos_dir.path().join("a.jpg"));
+        jpeg(&photos_dir.path().join("b.jpg"));
+        let library = Library::open(data_dir.path()).unwrap();
+        let shoot = library.import_folder(photos_dir.path()).unwrap();
+
+        // Nothing looked at yet: both wait, in the order they are shown.
+        let waiting = library.subjects_pending(&shoot.id, "OWLv2").unwrap();
+        let names: Vec<_> = waiting
+            .iter()
+            .map(|job| job.jpeg.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["a.jpg", "b.jpg"]);
+        assert!(library.photos(&shoot.id).unwrap()[0].subject.is_none());
+
+        library
+            .store_subject(&waiting[0], "OWLv2", &a_subject(88))
+            .unwrap();
+
+        // Stored: it comes back with the photo and is not asked for again.
+        let photos = library.photos(&shoot.id).unwrap();
+        assert_eq!(photos[0].subject, Some(a_subject(88)));
+        assert_eq!(photos[1].subject, None);
+        let waiting = library.subjects_pending(&shoot.id, "OWLv2").unwrap();
+        assert_eq!(waiting.len(), 1);
+        assert_eq!(waiting[0].photo_id, photos[1].id);
+        // Storing again replaces the result instead of adding one.
+        library
+            .store_subject(
+                &library.subjects_pending(&shoot.id, "YOLOX").unwrap()[0],
+                "YOLOX",
+                &a_subject(60),
+            )
+            .unwrap();
+        assert_eq!(
+            library.photos(&shoot.id).unwrap()[0].subject,
+            Some(a_subject(60))
+        );
+        // Another model has not looked at it; the first one would look again.
+        assert_eq!(
+            library.subjects_pending(&shoot.id, "OWLv2").unwrap().len(),
+            2
+        );
+        assert_eq!(
+            library.subjects_pending(&shoot.id, "YOLOX").unwrap().len(),
+            1
+        );
+
+        // The file changed: the result belonged to the old one.
+        RgbImage::from_pixel(80, 60, Rgb([10, 20, 30]))
+            .save(photos_dir.path().join("a.jpg"))
+            .unwrap();
+        library.import_folder(photos_dir.path()).unwrap();
+        assert_eq!(library.photos(&shoot.id).unwrap()[0].subject, None);
+        assert_eq!(
+            library.subjects_pending(&shoot.id, "YOLOX").unwrap().len(),
+            2
         );
     }
 }

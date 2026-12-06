@@ -358,3 +358,61 @@ Not verified, and open:
 - Only the subject's box should be decoded, at full resolution: nvJPEG and WIC can both decode a region. That would avoid the second, larger decode of the whole frame.
 - OWLv2's redistribution: Google's weights are Apache-2.0, but the ONNX conversion states no licence of its own, so the manifest marks it as pending review. YOLOX's weights are still "development-only-pending-review".
 - The app uses neither detector yet. A command-line mode for running a card unattended (for example on a rented PC) is not built.
+
+## Slimming the library — holding folder, subject scores in the app, review by burst (2026-12-06)
+
+Plan: `docs/plans/2026-12-slim-the-library-plan.md`. The goal is to cull the 800 GB library `G:\f1` in the desktop app and move what is not wanted to `G:\确定删除`, which the photographer empties. Tasks 0–5 are built; task 6 (the culling itself) is the photographer's. Nothing here has run in the real window yet.
+
+- **Three faults fixed before real use (task 1).**
+  - Importing a folder again no longer drops photo records when a subfolder cannot be read: the scan reports unreadable folders, and records are only removed for folders that were read.
+  - Tauri commands that touch the disk or the library are async and run off the main thread; reads use their own SQLite connection; one app-wide lock stops two moves running at once.
+  - A finish run is confirmed with a token made from the plan, so what is moved is what was shown. Marks are saved through a serial queue (`src/lib/saves.ts`), so saves cannot overtake each other.
+- **The holding folder (task 2, `crates/core/src/holding.rs`).** Rejects (JPEG, RAW, sidecar) move by a same-volume rename to `<volume root>\确定删除\<path below the root>`. Nothing is copied, so no free space is needed, and a batch too large for the Recycle Bin goes through.
+  - It is the default; the Recycle Bin can still be picked on the finish page, and the choice is remembered.
+  - A name already taken becomes `name (2).JPG`; undo brings every file back to its place; a photo moved halfway is brought back whole.
+  - Each move is written to the library before it is made (`finish_files` state 3) and replaced by the real record after the part. If the app dies in between, `Library::settle_moves` (at open and before a plan, a run, an undo or a look at the last run) puts the files that did move on record and hides their photo, so undo returns them; it moves no file itself.
+  - The scanner skips any folder named `确定删除`. Cards and network drives have no holding folder and are refused as before.
+  - The finish page shows progress in photos, and afterwards the folder's path, file count and size, with a button that opens it in Explorer.
+  - Checked on a real drive: the ignored test `a_file_goes_to_the_holding_folder_on_a_real_drive_and_back` passed on `D:` (set `FRAMESCOUT_HOLDING_TEST_DIR`).
+- **Duplicate folders (task 3, `dupes.rs`, `examples/dupes_report.rs`).** Compares two folders by content hash, read-only. On `G:`: all 1,512 files (40.2 GB) of `3.14\100EOSR5` are in `3.15\100EOSR5`, and all 4,328 files (91.9 GB) of `3.14\101EOSR5` are in `3.15\101EOSR5`; none differ and none exist only in `3.14`. Both `3.14` folders can go, about 132 GB.
+- **Subject scores in the app (task 4, `analyze/subject.rs`).** With `--features detector` (`npm run app` turns it on) and a model file present, a background job runs after the cache job: detector on the 1600-pixel proxy, the subject chosen as in the research, a close look from the 4096-pixel decode, then the scorecard. The result (category, score out of 100, box, parts) is stored per photo in the table `subjects` (migration 7), keyed by the derive key, `SUBJECT_VERSION` and the model's name, so nothing is analysed twice.
+  - The model is looked for in `FRAMESCOUT_MODEL`, the app data folder, then `models\owlv2\model.onnx` and `models\yolox_s.onnx` under the working directory and above it. Without a model or without the feature the app works as before and bursts are ranked by the quick sharpness pass.
+  - The loupe draws the subject's box (`O`); the inspector lists the category, the score, a bar per part and the points lost, and names the model.
+  - CLIP is not used in the app; the smear part uses the pixel measure alone.
+  - Measured with `subject_scan` (the same code path) on 60 photos of `G:\f1\3.15\100EOSR5`: OWLv2 on DirectML loaded in 1.8 s, 153.7 ms a photo.
+- **Review by burst (task 5, `BurstReview.tsx`, `lib/burstReview.ts`).** `B` in the grid opens it. Each burst is ranked by subject score when every frame has one, otherwise by quick-pass sharpness, and the header says which. The top frames are preselected: 1 of up to 5, 2 of up to 20, 3 of more. `Enter` confirms (kept frames flagged keep, the rest reject, as one undo step) and goes to the next burst.
+  - Keys: `[` `]` fewer or more kept, `P` `X` by hand, `U` back to the preselection, `Tab` / `Shift+Tab` next or previous burst, `Space` whole frame or subject, `Z` full size, `Ctrl+Z` undo, `Esc` back. A frame already flagged counts as decided by hand and is not changed by the preselection.
+  - A burst's order is settled when it is opened, so scores that arrive later do not move frames under the eye. Holding `Enter` confirms one burst only, and no key reaches the review while the finish page or the card import is in front of it.
+- **True 1:1 (`Picture.tsx`).** `Z` in the loupe and in the review loads the camera JPEG itself, read-only through Tauri's asset protocol, and shows one image pixel per screen pixel, starting on the subject; the preview stands in until it is decoded. The shoot's folder is allowed for reading when the shoot is opened.
+
+A fresh reviewer read the whole change. It found no way to lose or overwrite a file. Three faults were fixed, each with a test that failed first: a run dying inside a part left moved files off the record; the review's keys worked behind the finish page and its state went stale after a reload or an undo; holding `Enter` confirmed burst after burst. The smaller findings are listed under "open" below.
+
+Checks: `cargo test --workspace` passes (139 core tests, 2 ignored, and 2 in `src-tauri`); with `--features detector` 141 core tests pass. Vitest runs 80 tests; `tsc --noEmit` is clean. Clippy with warnings as errors passes with and without `framescout/detector`; rustfmt passes. `npm run measure:flips` (headless Edge, RTX 5080, 150 flips): at one flip every 250 ms the median is 22 ms and 95% are within 27 ms (S3 met); with the arrow key held 98.6% are within 50 ms. Cargo ran with `-j 4`.
+
+Not verified, and open:
+
+- The real window was not launched. The subject job, its progress line, the events, the finished and undone finish pages, the holding-folder line and 1:1 from a real source file were seen only as far as tests and the browser demo go (the demo has no holding folder, serves no source files and makes up its subject scores).
+- The freeze test for the model (80% of bursts confirmed without a change, plan task 4) needs the photographer's first real cull.
+- The "sharpest" badge in the grid and loupe still follows the quick sharpness pass, so it can disagree with the review's order.
+- An installer build has the detector feature off.
+- From the review, not fixed:
+  - While a second model re-analyses a shoot, a burst can be ranked by a mix of both models' scores.
+  - The holding folder asks the system for the volume once per file (not timed on a large run).
+  - Without an EXIF pixel size, 1:1 uses the preview's width.
+  - The hint to use the holding folder also shows on volumes it refuses too.
+  - `measure:flips` ran before the review's fixes (they do not touch the loupe) and runs without background jobs.
+
+### Before the first real cull — review findings fixed (2026-12-06)
+
+Six of the review's open findings could cost records or mislead during the cull of `G:\f1`; each now has a test that failed first, except the two in the Tauri layer, which have none.
+
+- Importing a folder takes the same lock as a finishing run, its undo and a card import, and is refused with `shoot-busy` while one of them runs, so an import can no longer drop the records of photos that are being moved.
+- The scanner skips `$RECYCLE.BIN`, `RECYCLER` and `System Volume Information` at any depth (any letter case): importing a drive's root neither takes the Recycle Bin's files for photos nor reports those folders as unreadable (`the_system_folders_of_a_drive_root_are_not_photos`).
+- Importing the holding folder, or a folder inside it, is refused with `holding-folder` and no shoot is made (`the_holding_folder_is_not_imported_as_a_shoot`). The interface explains both refusals in Chinese.
+- Undo from the holding folder treats only a clear "not there" as gone; a read error keeps the entry as failed, so a later undo can try again (`a_held_file_that_cannot_be_looked_at_is_a_failure_not_gone`).
+- `dupes_report` refuses the same folder twice and one folder inside the other (`the_same_folder_twice_or_one_inside_the_other_is_refused`).
+- A finishing run that fails or is refused (`plan-changed`) starts the shoot's background jobs again; a card import's arrivals keep the detector's name in the inspector.
+
+Checks: `cargo test --workspace` passes (143 core tests, 2 ignored, and 2 in `src-tauri`); with `--features detector` 145 core tests pass. Vitest runs 80 tests; `tsc --noEmit` is clean. Clippy with warnings as errors passes with and without `framescout/detector`; rustfmt passes. The older test that expected an empty shoot from importing the holding folder now expects the refusal.
+
+Not verified: the real window, as above.

@@ -2,6 +2,7 @@ import { convertFileSrc, invoke, isTauri } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { assignBursts } from "./lib/bursts";
 import { demoPlan } from "./lib/finish";
+import { demoSubject } from "./lib/subject";
 
 export interface Shoot {
   id: string;
@@ -14,6 +15,8 @@ export interface Shoot {
   firstCaptured: string | null;
   lastCaptured: string | null;
   coverPath: string | null;
+  /** Folders and files the import that returned this shoot could not read. */
+  unreadable?: number;
 }
 
 export interface Photo {
@@ -45,6 +48,39 @@ export interface Photo {
   orientation: number;
   /** The quick sharpness pass; null until the photo has been measured. */
   score: Score | null;
+  /** What the subject detector made of the photo; null until it has looked, or without a detector. */
+  subject?: Subject | null;
+}
+
+/** One part of a photo's score: 0 (worst) to 1 (best), the points it gives and what it lost. */
+export interface SubjectPart {
+  part: "sharpness" | "crisp" | "size" | "whole" | "clear" | "exposure";
+  value: number;
+  points: number;
+  lost: number;
+}
+
+/** The subject of a photo and how good the photo is of it. It orders bursts; it decides nothing. */
+export interface Subject {
+  category: "car" | "people" | "crowd" | "scene";
+  /** 0 to 100. */
+  score: number;
+  /** The subject's box as shares of the frame: left, top, width, height. Null when nothing was found. */
+  box: [number, number, number, number] | null;
+  parts: SubjectPart[];
+}
+
+export interface SubjectEvent {
+  photoId: string;
+  subject: Subject;
+}
+
+/** How far the detector is through a shoot, or why it could not start. */
+export interface SubjectProgress {
+  shootId: string;
+  done: number;
+  total: number;
+  error: string | null;
 }
 
 /** What the quick pass suggests. Only a suggestion: the flag is the decision. */
@@ -74,6 +110,8 @@ export interface ScoredEvent {
 export interface OpenedShoot {
   shoot: Shoot;
   photos: Photo[];
+  /** The detector that scores the photos ("OWLv2", "YOLOX"); null when there is none. */
+  subjectModel?: string | null;
 }
 
 export interface MarkUpdate {
@@ -110,15 +148,40 @@ export interface FinishPlan {
   /** Marked photos without a RAW: Lightroom does not read a sidecar for a JPEG. */
   jpegOnly: number;
   writeRefused: Refusal | null;
+  /** A fingerprint of what was counted; finishing runs only while it still holds. */
+  token: string;
 }
 
 /** The language of the colour label names written to XMP; it must match Lightroom's label set. */
 export type LabelNames = "chinese" | "english";
 
+/**
+ * Where rejected photos are moved: the folder `确定删除` at the root of their
+ * own drive, or the Windows Recycle Bin.
+ */
+export type Destination = "holding" | "recycle-bin";
+
 export interface FinishOptions {
   recycle: boolean;
   writeSidecars: boolean;
   labelNames: LabelNames;
+  destination: Destination;
+}
+
+/** A drive's holding folder and what is in it now. */
+export interface Held {
+  path: string;
+  /** The folder is made by the first move. */
+  exists: boolean;
+  files: number;
+  bytes: number;
+}
+
+/** Photos moved so far by the finishing run of a shoot. */
+export interface FinishProgress {
+  shootId: string;
+  done: number;
+  total: number;
 }
 
 /** A file left as it was: a short code the interface has words for, or the system's own message. */
@@ -154,6 +217,8 @@ export interface FinishSummary {
   recycledFiles: number;
   recycledBytes: number;
   sidecars: number;
+  /** Where the run moved its rejects. */
+  destination: Destination;
 }
 
 export interface UndoReport {
@@ -250,13 +315,21 @@ interface Backend {
   openShoot(shootId: string): Promise<OpenedShoot>;
   ensurePreview(photoId: string): Promise<string>;
   applyMarks(updates: MarkUpdate[]): Promise<void>;
-  finishPlan(shootId: string): Promise<FinishPlan>;
-  finish(shootId: string, options: FinishOptions): Promise<FinishReport>;
+  finishPlan(shootId: string, destination: Destination): Promise<FinishPlan>;
+  /** `token` is the one of the plan the user confirmed. */
+  finish(shootId: string, options: FinishOptions, token: string): Promise<FinishReport>;
   lastFinish(shootId: string): Promise<FinishSummary | null>;
   undoFinish(batchId: string): Promise<UndoReport>;
+  /** The holding folder of the shoot's drive; null where files are never moved. */
+  holdingFolder(shootId: string): Promise<Held | null>;
+  /** Shows that folder in Explorer. */
+  openHoldingFolder(shootId: string): Promise<void>;
+  onFinishProgress(handler: (event: FinishProgress) => void): Promise<UnlistenFn>;
   onDerived(handler: (event: DerivedEvent) => void): Promise<UnlistenFn>;
   onScored(handler: (event: ScoredEvent) => void): Promise<UnlistenFn>;
   onCacheProgress(handler: (event: CacheProgress) => void): Promise<UnlistenFn>;
+  onSubject(handler: (event: SubjectEvent) => void): Promise<UnlistenFn>;
+  onSubjectProgress(handler: (event: SubjectProgress) => void): Promise<UnlistenFn>;
   listCards(): Promise<Card[]>;
   cardFromFolder(path: string): Promise<Card>;
   planCardImport(cardRoot: string, photoRoot: string, date: string, name: string): Promise<CopyPlan>;
@@ -287,13 +360,18 @@ const desktopBackend: Backend = {
   openShoot: (shootId) => invoke<OpenedShoot>("open_shoot", { shootId }),
   ensurePreview: (photoId) => invoke<string>("ensure_preview", { photoId }),
   applyMarks: (updates) => invoke<void>("apply_marks", { updates }),
-  finishPlan: (shootId) => invoke<FinishPlan>("finish_plan", { shootId }),
-  finish: (shootId, options) => invoke<FinishReport>("finish_shoot", { shootId, options }),
+  finishPlan: (shootId, destination) => invoke<FinishPlan>("finish_plan", { shootId, destination }),
+  finish: (shootId, options, token) => invoke<FinishReport>("finish_shoot", { shootId, options, token }),
   lastFinish: (shootId) => invoke<FinishSummary | null>("last_finish", { shootId }),
   undoFinish: (batchId) => invoke<UndoReport>("undo_finish", { batchId }),
+  holdingFolder: (shootId) => invoke<Held | null>("holding_folder", { shootId }),
+  openHoldingFolder: (shootId) => invoke<void>("open_holding_folder", { shootId }),
+  onFinishProgress: (handler) => listen<FinishProgress>("finish-progress", (event) => handler(event.payload)),
   onDerived: (handler) => listen<DerivedEvent>("derived", (event) => handler(event.payload)),
   onScored: (handler) => listen<ScoredEvent>("scored", (event) => handler(event.payload)),
   onCacheProgress: (handler) => listen<CacheProgress>("cache-progress", (event) => handler(event.payload)),
+  onSubject: (handler) => listen<SubjectEvent>("subject", (event) => handler(event.payload)),
+  onSubjectProgress: (handler) => listen<SubjectProgress>("subject-progress", (event) => handler(event.payload)),
   listCards: () => invoke<Card[]>("list_cards"),
   cardFromFolder: (path) => invoke<Card>("card_from_folder", { path }),
   planCardImport: (cardRoot, photoRoot, date, name) =>
@@ -339,6 +417,8 @@ const demoManifest = (): Promise<DemoManifest> =>
           photos.map((photo) => ({
             ...photo,
             score: photo.score ?? null,
+            // No detector runs in the browser: a made-up score stands in.
+            subject: photo.subject ?? demoSubject({ score: photo.score ?? null }),
             ...(marks[photo.id] ?? { flag: 0, rating: 0, color: null })
           }))
         );
@@ -358,7 +438,7 @@ const demoBackend: Backend = {
     const data = await demoManifest();
     const shoot = data.shoots.find((item) => item.id === shootId);
     if (!shoot) throw new Error(`unknown shoot ${shootId}`);
-    return { shoot, photos: (data.photos[shootId] ?? []).map((photo) => ({ ...photo })) };
+    return { shoot, photos: (data.photos[shootId] ?? []).map((photo) => ({ ...photo })), subjectModel: "演示" };
   },
   ensurePreview: async (photoId) => {
     const photo = Object.values((await demoManifest()).photos)
@@ -417,7 +497,8 @@ const demoBackend: Backend = {
         recycledPhotos: report.recycledPhotos,
         recycledFiles: report.recycledFiles,
         recycledBytes: report.recycledBytes,
-        sidecars: report.sidecarsCreated
+        sidecars: report.sidecarsCreated,
+        destination: options.destination
       }
     });
     return report;
@@ -451,6 +532,11 @@ const demoBackend: Backend = {
   cancelCardImport: async () => {},
   cardImportRunning: async () => null,
   shootPhotos: (shootId) => demoBackend.openShoot(shootId),
+  onSubject: async () => () => {},
+  onSubjectProgress: async () => () => {},
+  holdingFolder: async () => null,
+  openHoldingFolder: async () => {},
+  onFinishProgress: async () => () => {},
   onCardInserted: async () => () => {},
   onCardRemoved: async () => () => {},
   onImportProgress: async () => () => {},

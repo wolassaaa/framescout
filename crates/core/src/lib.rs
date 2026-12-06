@@ -7,8 +7,10 @@
 pub mod analyze;
 pub mod bursts;
 pub mod derive;
+pub mod dupes;
 pub mod finish;
 pub mod formats;
+pub mod holding;
 pub mod ingest;
 pub mod library;
 pub mod meta;
@@ -21,8 +23,9 @@ mod wic;
 pub mod xmp;
 
 pub use derive::DerivedKind;
-pub use finish::{FinishOptions, FinishPlan, FinishReport, FinishSummary, UndoReport};
+pub use finish::{Destination, FinishOptions, FinishPlan, FinishReport, FinishSummary, UndoReport};
+pub use holding::{Held, HoldingFolder};
 pub use ingest::{Card, CopyPlan, CopyProgress, CopyReport};
-pub use library::{Library, MarkUpdate, Photo, Shoot, COLORS};
+pub use library::{Library, MarkUpdate, Photo, Shoot, SubjectJob, COLORS};
 pub use recycle::{RecycleBin, SystemBin};
 pub use xmp::LabelNames;

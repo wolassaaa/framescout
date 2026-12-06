@@ -1,20 +1,25 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   api,
+  type Destination,
   type FinishPlan,
   type FinishReport,
   type FinishSummary,
+  type Held,
   type LabelNames,
   type Problem,
   type UndoReport
 } from "../api";
 import {
+  binIsTheObstacle,
   canRecycle,
   canWriteSidecars,
   finishActions,
   finishHadProblems,
   firstProblems,
+  storedDestination,
   storedLabelNames,
+  storeDestination,
   storeLabelNames,
   undoHadProblems
 } from "../lib/finish";
@@ -33,10 +38,18 @@ interface FinishProps {
 type Stage =
   | { kind: "loading" }
   | { kind: "plan"; plan: FinishPlan; last: FinishSummary | null }
-  | { kind: "running"; undo: boolean }
-  | { kind: "done"; report: FinishReport }
+  | { kind: "running"; undo: boolean; done: number; total: number }
+  | { kind: "done"; report: FinishReport; destination: Destination }
   | { kind: "undone"; report: UndoReport; batchId: string }
   | { kind: "failed"; message: string };
+
+/** Words for the refusals the app has words for; otherwise the message itself. */
+function failureText(reason: unknown): string {
+  const message = String(reason);
+  if (message.includes("plan-changed")) return t.finish.planChanged;
+  if (message.includes("shoot-busy")) return t.finish.busy;
+  return message;
+}
 
 /**
  * The last step of a shoot: a count of what would happen, a confirmation,
@@ -47,53 +60,88 @@ export function Finish({ shootId, settled, onChanged, onClose }: FinishProps) {
   const [wantRecycle, setWantRecycle] = useState(true);
   const [wantSidecars, setWantSidecars] = useState(true);
   const [labelNames, setLabelNames] = useState<LabelNames>(() => storedLabelNames());
+  const [destination, setDestination] = useState<Destination>(() => storedDestination());
+  /** The holding folder of the shoot's drive: `undefined` while it is counted. */
+  const [held, setHeld] = useState<Held | null | undefined>(undefined);
 
-  const load = useCallback(async () => {
-    setStage({ kind: "loading" });
-    try {
-      await settled();
-      const [plan, last] = await Promise.all([api.finishPlan(shootId), api.lastFinish(shootId)]);
-      setStage({ kind: "plan", plan, last });
-    } catch (reason) {
-      setStage({ kind: "failed", message: String(reason) });
-    }
-  }, [shootId, settled]);
+  const load = useCallback(
+    async (to: Destination) => {
+      setStage({ kind: "loading" });
+      try {
+        await settled();
+        const [plan, last] = await Promise.all([api.finishPlan(shootId, to), api.lastFinish(shootId)]);
+        setStage({ kind: "plan", plan, last });
+      } catch (reason) {
+        setStage({ kind: "failed", message: String(reason) });
+      }
+    },
+    [shootId, settled]
+  );
+
+  /** Counts the holding folder again; a large one takes a moment, so it never holds the page up. */
+  const countHeld = useCallback(() => {
+    setHeld(undefined);
+    api.holdingFolder(shootId).then(setHeld, () => setHeld(null));
+  }, [shootId]);
 
   useEffect(() => {
-    void load();
+    void load(destination);
+    countHeld();
     // Counted once, when the page opens.
   }, []);
 
+  // The run reports how many photos have moved.
+  useEffect(() => {
+    const stop = api.onFinishProgress((event) => {
+      if (event.shootId !== shootId) return;
+      setStage((current) =>
+        current.kind === "running" && !current.undo ? { ...current, done: event.done, total: event.total } : current
+      );
+    });
+    return () => void stop.then((unlisten) => unlisten());
+  }, [shootId]);
+
+  /** The two places have different limits, so the plan is counted again. */
+  const chooseDestination = (to: Destination) => {
+    if (to === destination) return;
+    setDestination(to);
+    storeDestination(to);
+    void load(to);
+  };
+
   const actions = stage.kind === "plan" ? finishActions(stage.plan, wantRecycle, wantSidecars) : null;
+  const token = stage.kind === "plan" ? stage.plan.token : "";
 
   const confirm = useCallback(async () => {
     if (!actions?.any) return;
-    setStage({ kind: "running", undo: false });
+    setStage({ kind: "running", undo: false, done: 0, total: 0 });
     try {
-      const report = await api.finish(shootId, {
-        recycle: actions.recycle,
-        writeSidecars: actions.writeSidecars,
-        labelNames
-      });
+      const report = await api.finish(
+        shootId,
+        { recycle: actions.recycle, writeSidecars: actions.writeSidecars, labelNames, destination },
+        token
+      );
       await onChanged();
-      setStage({ kind: "done", report });
+      setStage({ kind: "done", report, destination });
     } catch (reason) {
-      setStage({ kind: "failed", message: String(reason) });
+      setStage({ kind: "failed", message: failureText(reason) });
     }
-  }, [actions, shootId, labelNames, onChanged]);
+    countHeld();
+  }, [actions, token, shootId, labelNames, destination, onChanged, countHeld]);
 
   const undo = useCallback(
     async (batchId: string) => {
-      setStage({ kind: "running", undo: true });
+      setStage({ kind: "running", undo: true, done: 0, total: 0 });
       try {
         const report = await api.undoFinish(batchId);
         await onChanged();
         setStage({ kind: "undone", report, batchId });
       } catch (reason) {
-        setStage({ kind: "failed", message: String(reason) });
+        setStage({ kind: "failed", message: failureText(reason) });
       }
+      countHeld();
     },
-    [onChanged]
+    [onChanged, countHeld]
   );
 
   const chooseLabels = (names: LabelNames) => {
@@ -129,7 +177,12 @@ export function Finish({ shootId, settled, onChanged, onClose }: FinishProps) {
         </header>
 
         {stage.kind === "loading" && <p className="finish-wait">{t.finish.loading}</p>}
-        {stage.kind === "running" && <p className="finish-wait">{stage.undo ? t.finish.undoing : t.finish.running}</p>}
+        {stage.kind === "running" && (
+          <p className="finish-wait" role="status">
+            {stage.undo ? t.finish.undoing : t.finish.running}
+            {stage.total > 0 && <span className="mono"> {t.finish.progress(stage.done, stage.total)}</span>}
+          </p>
+        )}
 
         {stage.kind === "failed" && (
           <div className="finish-body">
@@ -167,13 +220,28 @@ export function Finish({ shootId, settled, onChanged, onClose }: FinishProps) {
                   onChange={(event) => setWantRecycle(event.target.checked)}
                 />
               </label>
-              <strong>{t.finish.recycle(stage.plan.rejected - stage.plan.missing)}</strong>
+              <strong>{t.finish.recycle(stage.plan.rejected - stage.plan.missing, destination)}</strong>
               {stage.plan.recycleFiles === 0 ? (
                 <p>{t.finish.recycleNone}</p>
               ) : stage.plan.recycleRefused ? (
-                <p className="finish-warning">{t.finish.refused[stage.plan.recycleRefused]}</p>
+                <p className="finish-warning">
+                  {t.finish.refused[stage.plan.recycleRefused]}
+                  {destination === "recycle-bin" && binIsTheObstacle(stage.plan) && ` ${t.finish.useHolding}`}
+                </p>
               ) : (
-                <p>{t.finish.recycleDetail(stage.plan.recycleFiles)}</p>
+                <p>{t.finish.recycleDetail(stage.plan.recycleFiles, destination)}</p>
+              )}
+              {stage.plan.recycleFiles > 0 && (
+                <div className="finish-choice" role="radiogroup" aria-label={t.finish.destination}>
+                  <span>{t.finish.destination}</span>
+                  {(["holding", "recycle-bin"] as const).map((to) => (
+                    <label key={to}>
+                      <input type="radio" name="destination" checked={destination === to} onChange={() => chooseDestination(to)} />
+                      {to === "holding" ? t.finish.toHolding : t.finish.toBin}
+                    </label>
+                  ))}
+                  <span className="faint">{t.finish.destinationHint}</span>
+                </div>
               )}
               {stage.plan.missing > 0 && <p>{t.finish.missing(stage.plan.missing)}</p>}
             </div>
@@ -212,9 +280,11 @@ export function Finish({ shootId, settled, onChanged, onClose }: FinishProps) {
               {stage.plan.jpegOnly > 0 && <p>{t.finish.jpegOnly(stage.plan.jpegOnly)}</p>}
             </div>
 
+            <HeldLine held={held} shootId={shootId} />
+
             {stage.last && (
               <div className="finish-last">
-                <span>{t.finish.last(stage.last.recycledPhotos, stage.last.sidecars)}</span>
+                <span>{t.finish.last(stage.last.recycledPhotos, stage.last.sidecars, stage.last.destination)}</span>
                 <button className="text-button" onClick={() => void undo(stage.last!.batchId)}>
                   {t.finish.undoLast}
                 </button>
@@ -239,9 +309,15 @@ export function Finish({ shootId, settled, onChanged, onClose }: FinishProps) {
             )}
             {stage.report.recycledPhotos > 0 && (
               <p className="finish-line">
-                {t.finish.recycled(stage.report.recycledPhotos, stage.report.recycledFiles, formatBytes(stage.report.recycledBytes))}
+                {t.finish.recycled(
+                  stage.report.recycledPhotos,
+                  stage.report.recycledFiles,
+                  formatBytes(stage.report.recycledBytes),
+                  stage.destination
+                )}
               </p>
             )}
+            {stage.destination === "holding" && <HeldLine held={held} shootId={shootId} />}
             {stage.report.sidecarsCreated + stage.report.sidecarsMerged > 0 && (
               <p className="finish-line">{t.finish.written(stage.report.sidecarsCreated, stage.report.sidecarsMerged)}</p>
             )}
@@ -315,6 +391,22 @@ export function Finish({ shootId, settled, onChanged, onClose }: FinishProps) {
           )}
         </footer>
       </section>
+    </div>
+  );
+}
+
+/** What the drive's holding folder holds now, and a way to look into it. Nothing on a drive without one. */
+function HeldLine({ held, shootId }: { held: Held | null | undefined; shootId: string }) {
+  if (held === null) return null;
+  if (held === undefined) return <p className="finish-held faint">{t.finish.heldCounting}</p>;
+  return (
+    <div className="finish-held">
+      <span>{t.finish.held(held.path, held.files, formatBytes(held.bytes))}</span>
+      {held.exists && (
+        <button className="text-button" onClick={() => void api.openHoldingFolder(shootId).catch(() => {})}>
+          {t.finish.openHeld}
+        </button>
+      )}
     </div>
   );
 }

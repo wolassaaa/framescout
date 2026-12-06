@@ -1,4 +1,4 @@
-import type { FinishPlan, FinishReport, LabelNames, Photo, Problem, UndoReport } from "../api";
+import type { Destination, FinishPlan, FinishReport, LabelNames, Photo, Problem, UndoReport } from "../api";
 
 /** The rejects can go to the Recycle Bin: there are some, and their volume has a bin. */
 export const canRecycle = (plan: FinishPlan) => plan.recycleFiles > 0 && plan.recycleRefused === null;
@@ -48,6 +48,32 @@ export function storeLabelNames(names: LabelNames, storage: Pick<Storage, "setIt
   }
 }
 
+const DESTINATION_KEY = "framescout-finish-destination";
+
+/** Where rejects went last time; the holding folder until the user picks the Recycle Bin. */
+export function storedDestination(storage: Pick<Storage, "getItem"> | undefined = globalThis.localStorage): Destination {
+  try {
+    return storage?.getItem(DESTINATION_KEY) === "recycle-bin" ? "recycle-bin" : "holding";
+  } catch {
+    return "holding";
+  }
+}
+
+export function storeDestination(destination: Destination, storage: Pick<Storage, "setItem"> | undefined = globalThis.localStorage) {
+  try {
+    storage?.setItem(DESTINATION_KEY, destination);
+  } catch {
+    // Storage may be unavailable; the choice still holds for this run.
+  }
+}
+
+/** The bin's own limits: with one of these, the holding folder still works. */
+export const binIsTheObstacle = (plan: FinishPlan) =>
+  plan.recycleRefused === "bin-disabled" ||
+  plan.recycleRefused === "too-large" ||
+  plan.recycleRefused === "bin-full" ||
+  plan.recycleRefused === "no-recycle-bin";
+
 /**
  * The plan for the browser demo, counted the way the desktop core counts it.
  * RAW and sidecar sizes are not known there, so the size is the JPEGs alone.
@@ -64,7 +90,8 @@ export function demoPlan(photos: Photo[]): FinishPlan {
     sidecars: 0,
     sidecarsExisting: 0,
     jpegOnly: 0,
-    writeRefused: null
+    writeRefused: null,
+    token: "demo"
   };
   for (const photo of photos) {
     if (photo.flag === -1) {

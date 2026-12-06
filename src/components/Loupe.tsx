@@ -1,10 +1,11 @@
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { fileUrl } from "../api";
 import { formatAperture, formatClock, formatFocal, formatShutter, frameNumber, rawExtension } from "../lib/format";
 import type { VisibleItem } from "../lib/filters";
 import { flipMark } from "../lib/timing";
 import { t } from "../strings";
 import { markClasses, MarkSummary, Strike } from "./MarkGlyphs";
+import { Picture } from "./Picture";
 
 interface LoupeProps {
   items: VisibleItem[];
@@ -12,6 +13,8 @@ interface LoupeProps {
   cursor: number;
   previewPath: string | undefined;
   zoomed: boolean;
+  /** Draw the subject's box over the frame (toggled with O). */
+  showSubject: boolean;
   isReady: (photoId: string) => boolean;
   onSelect: (index: number) => void;
   onToggleZoom: () => void;
@@ -20,17 +23,33 @@ interface LoupeProps {
 const STRIP_RADIUS = 14;
 
 /** One frame, edge to edge, with viewfinder-style readouts over the corners. */
-export function Loupe({ items, total, cursor, previewPath, zoomed, isReady, onSelect, onToggleZoom }: LoupeProps) {
+export function Loupe({ items, total, cursor, previewPath, zoomed, showSubject, isReady, onSelect, onToggleZoom }: LoupeProps) {
   const item = items[cursor];
   const stage = useRef<HTMLDivElement>(null);
   const strip = useRef<HTMLDivElement>(null);
+  const image = useRef<HTMLImageElement>(null);
+  /** Where the picture sits in the stage, for the subject's box. Measured only while the box shows. */
+  const [picture, setPicture] = useState<{ left: number; top: number; width: number; height: number } | null>(null);
+  const subject = showSubject && previewPath && !zoomed ? item?.photo.subject : null;
+  const wanted = Boolean(subject?.box);
 
+  const measure = useCallback(() => {
+    const element = image.current;
+    setPicture(
+      element && element.offsetWidth > 0
+        ? { left: element.offsetLeft, top: element.offsetTop, width: element.offsetWidth, height: element.offsetHeight }
+        : null
+    );
+  }, []);
+  useLayoutEffect(() => {
+    if (wanted) measure();
+  }, [wanted, measure, item?.photo.id, previewPath, zoomed]);
   useEffect(() => {
-    const element = stage.current;
-    if (!element || !zoomed) return;
-    element.scrollLeft = (element.scrollWidth - element.clientWidth) / 2;
-    element.scrollTop = (element.scrollHeight - element.clientHeight) / 2;
-  }, [zoomed, previewPath]);
+    if (!wanted || !stage.current) return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(stage.current);
+    return () => observer.disconnect();
+  }, [wanted, measure]);
 
   useEffect(() => {
     strip.current?.querySelector(".strip-frame.is-cursor")?.scrollIntoView({ block: "nearest", inline: "center" });
@@ -51,13 +70,25 @@ export function Loupe({ items, total, cursor, previewPath, zoomed, isReady, onSe
   return (
     <div className="loupe">
       <div className={zoomed ? "loupe-stage is-zoomed" : "loupe-stage"} ref={stage} onDoubleClick={onToggleZoom}>
-        {previewPath ? (
+        {zoomed ? (
+          // The camera's own JPEG, one pixel to one, starting on the subject.
+          <Picture
+            photo={photo}
+            previewPath={previewPath}
+            thumbPath={isReady(photo.id) ? photo.thumbPath : undefined}
+            mode="full"
+            showBox={showSubject}
+            timing={flipMark(photo.id, !previewPath)}
+          />
+        ) : previewPath ? (
           <img
             key={photo.id}
+            ref={image}
             className="loupe-image"
             src={fileUrl(previewPath)}
             alt={photo.fileName}
             draggable={false}
+            onLoad={wanted ? measure : undefined}
             {...timed(false)}
           />
         ) : thumbUrl ? (
@@ -70,6 +101,22 @@ export function Loupe({ items, total, cursor, previewPath, zoomed, isReady, onSe
             {...timed(true)}
           />
         ) : null}
+
+        {subject?.box && picture && (
+          <div
+            className="subject-box"
+            style={{
+              left: picture.left + subject.box[0] * picture.width,
+              top: picture.top + subject.box[1] * picture.height,
+              width: subject.box[2] * picture.width,
+              height: subject.box[3] * picture.height
+            }}
+          >
+            <span className="mono">
+              {t.subject.category[subject.category]} {subject.score}
+            </span>
+          </div>
+        )}
 
         {!zoomed && (
           <div className="viewfinder">

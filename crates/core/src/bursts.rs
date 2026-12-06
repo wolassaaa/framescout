@@ -99,6 +99,7 @@ mod tests {
             burst: 0,
             burst_size: 0,
             score: None,
+            subject: None,
             meta: PhotoMeta {
                 captured_at: captured_at.map(str::to_string),
                 camera: Some(camera.to_string()),

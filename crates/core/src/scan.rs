@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 
 use crate::formats::{is_jpeg, is_raw};
+use crate::holding::{in_holding, HOLDING_DIR};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScannedPhoto {
@@ -19,6 +20,10 @@ pub struct ScanResult {
     pub photos: Vec<ScannedPhoto>,
     /// RAW files without a JPEG partner. Shown to the user, not imported.
     pub raw_only: Vec<PathBuf>,
+    /// Folders and files the walk could not read. With any of these the
+    /// scan is not the whole folder, and nothing may be concluded from a
+    /// photo's absence.
+    pub unreadable: Vec<PathBuf>,
 }
 
 #[derive(Default)]
@@ -29,14 +34,30 @@ struct Slot {
 
 pub fn scan_folder(root: &Path) -> ScanResult {
     // Key: (directory, lower-case stem). BTreeMap keeps the output stable.
+    // Photos in the holding folder have been rejected and moved out: they
+    // are not part of any shoot again, whichever folder is imported.
+    if in_holding(root) {
+        return ScanResult::default();
+    }
     let mut slots: BTreeMap<(PathBuf, String), Slot> = BTreeMap::new();
+    let mut unreadable = Vec::new();
     for entry in WalkDir::new(root)
         .follow_links(false)
         .into_iter()
         // The chosen folder itself may be hidden; only skip hidden children.
-        .filter_entry(|entry| entry.depth() == 0 || !is_hidden(entry.file_name()))
-        .filter_map(Result::ok)
+        .filter_entry(|entry| {
+            entry.depth() == 0
+                || !(is_hidden(entry.file_name())
+                    || entry.file_type().is_dir() && skipped_folder(entry.file_name()))
+        })
     {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) => {
+                unreadable.push(error.path().unwrap_or(root).to_path_buf());
+                continue;
+            }
+        };
         if !entry.file_type().is_file() {
             continue;
         }
@@ -62,7 +83,10 @@ pub fn scan_folder(root: &Path) -> ScanResult {
         }
     }
 
-    let mut result = ScanResult::default();
+    let mut result = ScanResult {
+        unreadable,
+        ..ScanResult::default()
+    };
     for slot in slots.into_values() {
         match (slot.jpeg, slot.raw) {
             (Some(jpeg), raw) => result.photos.push(ScannedPhoto { jpeg, raw }),
@@ -71,6 +95,18 @@ pub fn scan_folder(root: &Path) -> ScanResult {
         }
     }
     result
+}
+
+/// Folders that never hold a shoot's photos: the holding folder, and the
+/// folders Windows keeps at a drive's root (the Recycle Bin, whose files
+/// are rejects, and restore points, which cannot be read).
+fn skipped_folder(name: &std::ffi::OsStr) -> bool {
+    name == HOLDING_DIR
+        || name.to_str().is_some_and(|name| {
+            ["$RECYCLE.BIN", "RECYCLER", "System Volume Information"]
+                .iter()
+                .any(|system| name.eq_ignore_ascii_case(system))
+        })
 }
 
 fn is_hidden(name: &std::ffi::OsStr) -> bool {
@@ -131,5 +167,71 @@ mod tests {
         );
         assert_eq!(result.raw_only.len(), 1);
         assert!(result.raw_only[0].ends_with("IMG_0003.CR2"));
+    }
+
+    #[test]
+    fn scan_skips_the_holding_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        for folder in ["100EOSR5", "确定删除/f1/100EOSR5", "100EOSR5/确定删除"] {
+            fs::create_dir_all(root.join(folder)).unwrap();
+        }
+        for name in [
+            "100EOSR5/A.JPG",
+            "确定删除/f1/100EOSR5/B.JPG",
+            "确定删除/f1/100EOSR5/B.CR3",
+            "100EOSR5/确定删除/C.JPG",
+            // A file that merely has the name is a photo like any other.
+            "100EOSR5/确定删除.JPG",
+        ] {
+            fs::write(root.join(name), b"x").unwrap();
+        }
+
+        let result = scan_folder(root);
+        let names: Vec<_> = result
+            .photos
+            .iter()
+            .map(|photo| {
+                photo
+                    .jpeg
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+
+        assert_eq!(names, ["A.JPG", "确定删除.JPG"]);
+        assert!(result.raw_only.is_empty());
+        assert!(result.unreadable.is_empty());
+        assert_eq!(scan_folder(&root.join("确定删除")), ScanResult::default());
+    }
+
+    #[test]
+    fn the_system_folders_of_a_drive_root_are_not_photos() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        for name in [
+            "f1/A.JPG",
+            "$RECYCLE.BIN/S-1-5-21/$RABC123.JPG",
+            "$Recycle.Bin/$RDEF.CR3",
+            "System Volume Information/IndexerVolumeGuid.JPG",
+            "RECYCLER/B.JPG",
+        ] {
+            let path = root.join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, b"x").unwrap();
+        }
+
+        let result = scan_folder(root);
+        let names: Vec<_> = result
+            .photos
+            .iter()
+            .map(|photo| photo.jpeg.strip_prefix(root).unwrap().to_path_buf())
+            .collect();
+
+        assert_eq!(names, [PathBuf::from("f1").join("A.JPG")]);
+        assert!(result.raw_only.is_empty());
+        assert!(result.unreadable.is_empty());
     }
 }

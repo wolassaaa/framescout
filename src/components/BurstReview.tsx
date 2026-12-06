@@ -1,0 +1,273 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { fileUrl, type Photo } from "../api";
+import {
+  burstsOf,
+  confirmBurst,
+  decided,
+  opened,
+  outcome,
+  reviewAction,
+  standing,
+  type Manual,
+  type Opened
+} from "../lib/burstReview";
+import type { MarkChange } from "../lib/marks";
+import { costliest } from "../lib/subject";
+import { t } from "../strings";
+import { Picture, type PictureMode } from "./Picture";
+
+interface BurstReviewProps {
+  /** Every photo of the shoot with its marks as they are now, in capture order. */
+  photos: Photo[];
+  /** The review opens on this photo's burst. */
+  startAt: string | null;
+  /** False while a dialog is in front of the review: no key reaches it then. */
+  active: boolean;
+  previews: Map<string, string>;
+  isReady: (photoId: string) => boolean;
+  /** The photos whose previews should be made ready, most wanted first. */
+  onWant: (photoIds: string[]) => void;
+  /** Stores a burst's marks as one change, so one undo takes it back. */
+  onCommit: (changes: MarkChange[]) => void;
+  onUndo: () => void;
+  onNotice: (message: string) => void;
+  /** Back to the sheet, on this photo. */
+  onClose: (photoId: string | null) => void;
+}
+
+/**
+ * Culling a burst at a time: the frames of one burst ranked best first, the
+ * first few preselected to keep. Enter confirms the burst (the preselected
+ * and the ones kept by hand stay, the rest are rejected) and moves on. The
+ * ranking only proposes: P and X decide a frame by hand, and that stands.
+ */
+export function BurstReview({ photos, startAt, active, previews, isReady, onWant, onCommit, onUndo, onNotice, onClose }: BurstReviewProps) {
+  const bursts = useMemo(() => burstsOf(photos), [photos]);
+  const [index, setIndex] = useState(() => {
+    const all = burstsOf(photos);
+    const start = all.findIndex((burst) => burst.some((photo) => photo.id === startAt));
+    const open = all.findIndex((burst) => !decided(burst));
+    return Math.max(0, start >= 0 ? start : open);
+  });
+  const at = Math.min(index, bursts.length - 1);
+  const burst = bursts[at] ?? [];
+  // The burst on show as it was opened (its order and how many are kept),
+  // and what has been decided by hand since. Another burst here, whether the
+  // user moved on or the shoot changed underneath (photos moved away by
+  // finishing, frames added by a card import), is opened afresh.
+  const now = useMemo(() => opened(burst), [burst]);
+  const [held, setHeld] = useState<Review>(() => ({ ...now, touched: new Map() }));
+  const review: Review = held.key === now.key ? held : { ...now, touched: new Map() };
+  if (review !== held) setHeld(review);
+  const [focusId, setFocusId] = useState<string | null>(startAt);
+  const [mode, setMode] = useState<PictureMode>("subject");
+
+  const { keep, scored } = review;
+  const order = useMemo(() => {
+    const byId = new Map(burst.map((photo) => [photo.id, photo]));
+    return review.order.flatMap((id) => byId.get(id) ?? []);
+  }, [burst, review.order]);
+  // What a frame is marked as is read as it is now, so undoing a confirmed
+  // burst shows here at once.
+  const manual = useMemo(() => standing(burst, review.touched), [burst, review.touched]);
+  const focus = Math.max(0, order.findIndex((photo) => photo.id === focusId));
+  const shown = order[focus];
+  const kept = order.filter((photo, rank) => outcome(photo.id, rank, keep, manual) === "keep").length;
+
+  /** Opens another burst as it stands: nothing preselected there carries over. */
+  const go = (to: number) => {
+    if (!bursts[to]) return false;
+    setIndex(to);
+    setFocusId(null);
+    setMode("subject");
+    return true;
+  };
+
+  // The frame on show first, then the rest of this burst and the start of the next.
+  const wanted = [shown, ...order, ...(bursts[at + 1] ?? []).slice(0, 3)]
+    .flatMap((photo) => (photo ? [photo.id] : []))
+    .filter((id, place, ids) => ids.indexOf(id) === place)
+    .slice(0, 12);
+  const wantedKey = wanted.join("|");
+  useEffect(() => {
+    onWant(wanted);
+  }, [wantedKey]);
+
+  const onKey = (event: KeyboardEvent) => {
+    if (event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement) return;
+    const action = reviewAction(event, active);
+    if (!action) return;
+    /** Decides the frame on show by hand; `null` lets it follow the preselection again. */
+    const decide = (way: Manual | null) => {
+      if (shown) setHeld({ ...review, touched: new Map(review.touched).set(shown.id, way) });
+    };
+    /** One more or one fewer kept; the frame at the line follows the line again. */
+    const move = (by: 1 | -1) => {
+      const next = Math.min(order.length, Math.max(0, keep + by));
+      if (next === keep) return;
+      const crossed = order[by > 0 ? keep : keep - 1];
+      const touched = crossed && manual.has(crossed.id) ? new Map(review.touched).set(crossed.id, null) : review.touched;
+      setHeld({ ...review, keep: next, touched });
+    };
+    switch (action) {
+      case "undo":
+        onUndo();
+        break;
+      case "confirm":
+        onCommit(confirmBurst(order, keep, manual));
+        if (!go(at + 1)) onNotice(t.review.last);
+        break;
+      case "next":
+        if (!go(at + 1)) onNotice(t.review.last);
+        break;
+      case "previous":
+        if (!go(at - 1)) onNotice(t.review.first);
+        break;
+      case "back":
+        setFocusId(order[Math.max(0, focus - 1)]?.id ?? null);
+        break;
+      case "forward":
+        setFocusId(order[Math.min(order.length - 1, focus + 1)]?.id ?? null);
+        break;
+      case "fewer":
+        move(-1);
+        break;
+      case "more":
+        move(1);
+        break;
+      case "keep":
+        decide("keep");
+        break;
+      case "reject":
+        decide("reject");
+        break;
+      case "auto":
+        decide(null);
+        break;
+      case "full":
+        setMode((value) => (value === "full" ? "subject" : "full"));
+        break;
+      case "whole":
+        setMode((value) => (value === "whole" ? "subject" : "whole"));
+        break;
+      case "escape":
+        if (mode === "full") setMode("subject");
+        else onClose(shown?.id ?? null);
+        break;
+    }
+    event.preventDefault();
+  };
+  // One listener that always calls the latest handler.
+  const keyHandler = useRef(onKey);
+  keyHandler.current = onKey;
+  useEffect(() => {
+    const listener = (event: KeyboardEvent) => keyHandler.current(event);
+    window.addEventListener("keydown", listener);
+    return () => window.removeEventListener("keydown", listener);
+  }, []);
+
+  const list = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    list.current?.querySelector(".review-frame.is-focus")?.scrollIntoView({ block: "nearest" });
+  }, [shown?.id]);
+
+  if (!shown) {
+    return (
+      <div className="library-empty">
+        <h1>{t.review.nothing}</h1>
+      </div>
+    );
+  }
+  const reasons = shown.subject ? costliest(shown.subject) : [];
+
+  return (
+    <section className="review" aria-label={t.review.title}>
+      <header className="review-head">
+        <span className="review-position mono">{t.review.position(at + 1, bursts.length)}</span>
+        <span className="faint">{t.review.decided(bursts.filter(decided).length)}</span>
+        <span className="review-keeping">{order.length > 1 ? t.review.keeping(order.length, kept) : t.review.single(kept > 0)}</span>
+        <span className="faint">{scored ? t.review.by.subject : t.review.by.sharpness}</span>
+      </header>
+      <div className="review-body">
+        <div className="review-stage">
+          <Picture
+            photo={shown}
+            previewPath={previews.get(shown.id)}
+            thumbPath={isReady(shown.id) ? shown.thumbPath : undefined}
+            mode={mode}
+            showBox={mode !== "full"}
+          />
+          <div className="review-caption mono">
+            <span>{shown.fileName}</span>
+            {shown.subject && (
+              <span>
+                {t.subject.category[shown.subject.category]} {t.subject.score(shown.subject.score)}
+              </span>
+            )}
+            {reasons.map((part) => (
+              <span key={part.part} className="faint">
+                {t.subject.parts[part.part]} −{Math.round(part.lost)}
+              </span>
+            ))}
+          </div>
+        </div>
+        <div className="review-list" ref={list}>
+          {order.map((photo, rank) => {
+            const way = outcome(photo.id, rank, keep, manual);
+            const classes = [
+              "review-frame",
+              photo.id === shown.id && "is-focus",
+              way === "keep" ? "is-kept" : "is-rejected",
+              manual.has(photo.id) && "is-manual"
+            ]
+              .filter(Boolean)
+              .join(" ");
+            return (
+              <button key={photo.id} className={classes} onClick={() => setFocusId(photo.id)} tabIndex={-1} title={photo.fileName}>
+                {isReady(photo.id) ? <img src={fileUrl(photo.thumbPath)} alt="" draggable={false} /> : <span className="review-blank" />}
+                <span className="review-rank mono">{rank + 1}</span>
+                <span className="review-score mono">
+                  {scored ? photo.subject?.score : photo.score ? Math.round(photo.score.sharpness).toLocaleString() : "–"}
+                </span>
+                <span className="review-way">
+                  {way === "keep" ? t.review.keep : t.review.reject}
+                  {manual.has(photo.id) && <i aria-label={t.review.byHand} />}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+      <footer className="keys">
+        <ReviewKey caps={["Enter"]} label={t.review.keys.confirm} />
+        <ReviewKey caps={["[", "]"]} label={t.review.keys.fewerMore} />
+        <ReviewKey caps={["←", "→"]} label={t.review.keys.move} />
+        <ReviewKey caps={["P"]} label={t.review.keys.keepOne} />
+        <ReviewKey caps={["X"]} label={t.review.keys.rejectOne} />
+        <ReviewKey caps={["U"]} label={t.review.keys.auto} />
+        <span className="key-rule" aria-hidden />
+        <ReviewKey caps={["Tab"]} label={t.review.keys.skip} />
+        <ReviewKey caps={["Z"]} label={t.review.keys.full} />
+        <ReviewKey caps={["空格"]} label={t.review.keys.whole} />
+        <ReviewKey caps={["Ctrl", "Z"]} label={t.keys.undo} />
+        <ReviewKey caps={["Esc"]} label={t.review.keys.back} />
+      </footer>
+    </section>
+  );
+}
+
+/** A burst as it was opened, and what was decided by hand in it since. */
+interface Review extends Opened {
+  touched: Map<string, Manual | null>;
+}
+
+function ReviewKey({ caps, label }: { caps: string[]; label: string }) {
+  return (
+    <span className="key">
+      {caps.map((cap) => (
+        <kbd key={cap}>{cap}</kbd>
+      ))}
+      <span>{label}</span>
+    </span>
+  );
+}

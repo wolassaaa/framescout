@@ -7,7 +7,9 @@ import {
   finishActions,
   finishHadProblems,
   firstProblems,
+  storedDestination,
   storedLabelNames,
+  storeDestination,
   storeLabelNames
 } from "./finish";
 
@@ -52,6 +54,7 @@ const plan = (patch: Partial<FinishPlan> = {}): FinishPlan => ({
   sidecarsExisting: 1,
   jpegOnly: 1,
   writeRefused: null,
+  token: "t",
   ...patch
 });
 
@@ -142,5 +145,19 @@ describe("finishing a shoot", () => {
     storeLabelNames("english", storage);
     expect(storedLabelNames(storage)).toBe("english");
     expect(storedLabelNames(undefined)).toBe("chinese");
+  });
+
+  it("sends rejects to the holding folder until the user picks the Recycle Bin", () => {
+    const stored = new Map<string, string>();
+    const storage = {
+      getItem: (key: string) => stored.get(key) ?? null,
+      setItem: (key: string, value: string) => void stored.set(key, value)
+    };
+    expect(storedDestination(storage)).toBe("holding");
+    storeDestination("recycle-bin", storage);
+    expect(storedDestination(storage)).toBe("recycle-bin");
+    stored.set("framescout-finish-destination", "somewhere-else");
+    expect(storedDestination(storage)).toBe("holding");
+    expect(storedDestination(undefined)).toBe("holding");
   });
 });

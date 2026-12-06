@@ -9,6 +9,12 @@ description = "FrameScout desktop app"
 name = "framescout_app"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+[features]
+# The subject detector (ONNX Runtime on DirectML) that scores each photo and
+# orders bursts. Off by default; `npm run app` turns it on. It needs a model
+# file, which is not bundled (see `models/manifest.json`).
+detector = ["framescout-core/detector"]
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
@@ -20,3 +26,6 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tauri = { version = "2", features = ["protocol-asset"] }
 tauri-plugin-dialog = "2"
+
+[dev-dependencies]
+tempfile = "3"

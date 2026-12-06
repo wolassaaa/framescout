@@ -11,8 +11,11 @@ import {
   type OpenedShoot,
   type Photo,
   type Score,
-  type Shoot
+  type Shoot,
+  type Subject,
+  type SubjectProgress
 } from "./api";
+import { BurstReview } from "./components/BurstReview";
 import { CardImport } from "./components/CardImport";
 import { Compare, compareWindow } from "./components/Compare";
 import { CopyBar, CopyResult } from "./components/CopyStatus";
@@ -48,6 +51,7 @@ import {
   type Marks
 } from "./lib/marks";
 import { moveCursor, type NavKey, type View } from "./lib/navigation";
+import { saveQueue, type SaveQueue } from "./lib/saves";
 import { sharpestInBursts } from "./lib/sharpness";
 import { emptyFlipLog, flipTracker, parseFlipLog, parseFlipMark, summarize, type FlipLog, type FlipTracker } from "./lib/timing";
 import { warmFrames, type WarmFrames } from "./lib/warm";
@@ -122,10 +126,17 @@ export function App() {
   const keyAt = useRef(0);
   const [, redraw] = useState(0);
   /** Settles when every mark made so far has been stored. */
-  const storing = useRef<Promise<unknown>>(Promise.resolve());
+  // Marks are stored one save at a time, in the order they were made.
+  const saves = useRef<SaveQueue | null>(null);
+  saves.current ??= saveQueue((entries) => api.applyMarks(entries.map(([photoId, marks]) => ({ photoId, ...marks }))));
   const lastIndex = useRef(0);
   const [view, setView] = useState<View>("grid");
   const [zoomed, setZoomed] = useState(false);
+  const [showSubject, setShowSubject] = useState(false);
+  /** Culling by burst: the photo it opened on, and the previews it asks for. */
+  const [review, setReview] = useState<{ startAt: string | null } | null>(null);
+  const [reviewWanted, setReviewWanted] = useState<string[]>([]);
+  const [subjectProgress, setSubjectProgress] = useState<SubjectProgress | null>(null);
   const [showInfo, setShowInfo] = useState(false);
   const [showKeys, setShowKeys] = useState(true);
   const [cellSize, setCellSize] = useState(240);
@@ -150,11 +161,13 @@ export function App() {
     thumbs: string[];
     previews: Array<[string, string]>;
     scores: Array<[string, Score]>;
+    subjects: Array<[string, Subject]>;
     frame: number | null;
   }>({
     thumbs: [],
     previews: [],
     scores: [],
+    subjects: [],
     frame: null
   });
 
@@ -210,6 +223,7 @@ export function App() {
       setAnchorId(null);
       setFilters(defaultFilters);
       setCompare(null);
+      setReview(null);
       setFinishing(false);
       history.current = emptyHistory();
       setView("grid");
@@ -228,9 +242,12 @@ export function App() {
       setImporting(true);
       setError(null);
       try {
-        show(await api.importFolder(path));
+        const opened = await api.importFolder(path);
+        show(opened);
+        if (opened.shoot.unreadable) setError(t.unreadable(opened.shoot.unreadable));
       } catch (reason) {
-        setError(String(reason));
+        const message = String(reason);
+        setError(t.importRefused[message] ?? message);
       } finally {
         setImporting(false);
       }
@@ -258,6 +275,7 @@ export function App() {
   const backToLibrary = useCallback(() => {
     setCurrent(null);
     setCompare(null);
+    setReview(null);
     setFinishing(false);
     setShowInfo(false);
     refreshShoots();
@@ -272,7 +290,7 @@ export function App() {
   const takeIn = useCallback((opened: OpenedShoot) => {
     setCurrent((previous) =>
       previous && previous.shoot.id === opened.shoot.id
-        ? { shoot: opened.shoot, photos: mergeArrivals(previous.photos, opened.photos) }
+        ? { ...opened, photos: mergeArrivals(previous.photos, opened.photos) }
         : previous
     );
     setReadyThumbs(
@@ -314,7 +332,8 @@ export function App() {
     } catch (reason) {
       setCopying(null);
       autoOpen.current = false;
-      setError(String(reason) === "import-running" ? t.card.busy : String(reason));
+      const message = String(reason);
+      setError(message === "import-running" ? t.card.busy : message === "shoot-busy" ? t.card.moving : message);
     }
   }, []);
 
@@ -387,15 +406,17 @@ export function App() {
         const entries = batch.previews.splice(0);
         setPreviews((previous) => new Map([...previous, ...entries]));
       }
-      if (batch.scores.length) {
+      if (batch.scores.length || batch.subjects.length) {
         const scores = new Map(batch.scores.splice(0));
+        const subjects = new Map(batch.subjects.splice(0));
         setCurrent((opened) =>
-          opened && opened.photos.some((item) => scores.has(item.id))
+          opened && opened.photos.some((item) => scores.has(item.id) || subjects.has(item.id))
             ? {
                 ...opened,
                 photos: opened.photos.map((item) => {
                   const score = scores.get(item.id);
-                  return score ? { ...item, score } : item;
+                  const subject = subjects.get(item.id);
+                  return score || subject ? { ...item, score: score ?? item.score, subject: subject ?? item.subject } : item;
                 })
               }
             : opened
@@ -415,7 +436,12 @@ export function App() {
         pending.current.scores.push([event.photoId, event.score]);
         schedule();
       }),
-      api.onCacheProgress(setProgress)
+      api.onCacheProgress(setProgress),
+      api.onSubject((event) => {
+        pending.current.subjects.push([event.photoId, event.subject]);
+        schedule();
+      }),
+      api.onSubjectProgress(setSubjectProgress)
     ];
     if (inDesktopApp) {
       subscriptions.push(
@@ -433,6 +459,7 @@ export function App() {
 
   // In the loupe and compare, make sure the shown previews exist and warm the next few.
   const wanted = useMemo(() => {
+    if (review) return reviewWanted;
     if (compare) {
       const { start, shown } = compareWindow(compare.focus, compare.ids.length);
       return compare.ids.slice(start, start + shown + 2);
@@ -441,7 +468,7 @@ export function App() {
     return [cursor, ...Array.from({ length: PREFETCH_AHEAD }, (_, step) => cursor + step + 1), cursor - 1]
       .map((index) => items[index]?.photo.id)
       .filter((id): id is string => Boolean(id));
-  }, [compare, view, items, cursor]);
+  }, [review, reviewWanted, compare, view, items, cursor]);
   const wantedKey = wanted.join("|");
 
   useEffect(() => {
@@ -480,7 +507,7 @@ export function App() {
   }, []);
 
   // Marks change locally at once and are stored in the background; a failed
-  // store puts the old marks back.
+  // store puts back what the library holds.
   const applyLocal = useCallback((marks: Map<string, Marks>) => {
     setCurrent((previous) => (previous ? { ...previous, photos: withMarks(previous.photos, marks) } : previous));
   }, []);
@@ -488,17 +515,17 @@ export function App() {
   const store = useCallback(
     (entries: Array<[string, Marks]>, rollback: Array<[string, Marks]>, onFail?: () => void) => {
       applyLocal(new Map(entries));
-      const stored = api.applyMarks(entries.map(([photoId, marks]) => ({ photoId, ...marks }))).catch((reason) => {
-        applyLocal(new Map(rollback));
+      void saves.current?.push(entries, rollback).then((failed) => {
+        if (!failed) return;
+        applyLocal(new Map(failed.restore));
         onFail?.();
-        setError(String(reason));
+        setError(String(failed.reason));
       });
-      storing.current = Promise.all([storing.current, stored]);
     },
     [applyLocal]
   );
 
-  const marksStored = useCallback(() => storing.current, []);
+  const marksStored = useCallback(() => saves.current?.idle() ?? Promise.resolve(), []);
 
   // After finishing or undoing it: the same shoot with the photos it has now.
   // Filters and the view stay; the marks' undo history starts over.
@@ -672,8 +699,8 @@ export function App() {
 
   const onKey = (event: KeyboardEvent) => {
     if (event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement || event.altKey) return;
-    // The finishing page and the card import have their own keys; nothing behind them reacts.
-    if (finishing || cardOffer) return;
+    // The finishing page, the card import and the burst review have their own keys; nothing behind them reacts.
+    if (finishing || cardOffer || (review && current && current.photos.length > 0)) return;
     if (!current) {
       if (!event.ctrlKey && !event.metaKey && event.key.toLowerCase() === "o") void chooseFolder();
       return;
@@ -743,6 +770,15 @@ export function App() {
             setZoomed(true);
           } else setZoomed((value) => !value);
           break;
+        case "o":
+          setShowSubject((value) => !value);
+          break;
+        case "b":
+          if (!photos.length) break;
+          setCompare(null);
+          setZoomed(false);
+          setReview({ startAt: photo?.id ?? null });
+          break;
         case "i":
           setShowInfo((value) => !value);
           break;
@@ -778,9 +814,23 @@ export function App() {
   const isReady = useCallback((photoId: string) => readyThumbs.has(photoId), [readyThumbs]);
 
   const status = useMemo(() => {
-    if (!progress || progress.shootId !== current?.shoot.id || progress.done >= progress.total) return null;
-    return { label: t.cacheProgress(progress.done, progress.total), value: progress.done / Math.max(1, progress.total) };
-  }, [progress, current?.shoot.id]);
+    const shootId = current?.shoot.id;
+    if (progress && progress.shootId === shootId && progress.done < progress.total)
+      return { label: t.cacheProgress(progress.done, progress.total), value: progress.done / Math.max(1, progress.total) };
+    // With the previews made, the detector works through the shoot.
+    if (subjectProgress && subjectProgress.shootId === shootId && subjectProgress.done < subjectProgress.total)
+      return {
+        label: t.subject.progress(subjectProgress.done, subjectProgress.total),
+        value: subjectProgress.done / Math.max(1, subjectProgress.total)
+      };
+    return null;
+  }, [progress, subjectProgress, current?.shoot.id]);
+
+  // A detector that could not start is said once; bursts fall back to sharpness.
+  const subjectError = subjectProgress?.shootId === current?.shoot.id ? subjectProgress?.error : null;
+  useEffect(() => {
+    if (subjectError) setError(t.subject.failed(subjectError));
+  }, [subjectError]);
 
   if (!inDesktopApp && !inDemo) {
     return (
@@ -910,6 +960,24 @@ export function App() {
                 <h1>{t.emptyShootTitle}</h1>
                 <p>{t.emptyShootBody}</p>
               </div>
+            ) : review ? (
+              <BurstReview
+                photos={photos}
+                startAt={review.startAt}
+                active={!finishing && !cardOffer}
+                previews={previews}
+                isReady={isReady}
+                onWant={setReviewWanted}
+                onCommit={commit}
+                onUndo={() => step("undo")}
+                onNotice={flash}
+                onClose={(photoId) => {
+                  setReview(null);
+                  setReviewWanted([]);
+                  if (photoId) setCursorId(photoId);
+                  setView("grid");
+                }}
+              />
             ) : compare ? (
               <Compare
                 photos={comparePhotos}
@@ -952,6 +1020,7 @@ export function App() {
                 cursor={cursor}
                 previewPath={photo ? previews.get(photo.id) : undefined}
                 zoomed={zoomed}
+                showSubject={showSubject}
                 isReady={isReady}
                 onSelect={setCursor}
                 onToggleZoom={() => setZoomed((value) => !value)}
@@ -961,6 +1030,7 @@ export function App() {
               <Inspector
                 photo={photo}
                 best={photo ? burstBest.get(photo.burst) : undefined}
+                subjectModel={current?.subjectModel ?? null}
                 flips={flips.current && summarize(flips.current)}
                 onResetFlips={resetFlips}
                 onClose={() => setShowInfo(false)}
@@ -973,7 +1043,7 @@ export function App() {
             )}
           </main>
 
-          {showKeys && (
+          {showKeys && !review && (
             <footer className="keys">
               <Key caps={["P"]} label={t.keys.keep} />
               <Key caps={["X"]} label={t.keys.reject} />
@@ -983,12 +1053,14 @@ export function App() {
               <Key caps={["Ctrl", "Z"]} label={t.keys.undo} />
               <Key caps={["C"]} label={t.keys.compare} />
               <Key caps={["S"]} label={t.keys.stack} />
+              <Key caps={["B"]} label={t.keys.review} />
               <Key caps={["F"]} label={t.keys.finish} />
               <span className="key-rule" aria-hidden />
               <Key caps={["←", "→"]} label={t.keys.browse} />
               <Key caps={["G"]} label={t.keys.grid} />
               <Key caps={["E"]} label={t.keys.loupe} />
               <Key caps={["Z"]} label={t.keys.zoom} />
+              <Key caps={["O"]} label={t.keys.subject} />
               <Key caps={["I"]} label={t.keys.info} />
               <Key caps={["Esc"]} label={t.keys.back} />
               <Key caps={["?"]} label={t.keys.help} />

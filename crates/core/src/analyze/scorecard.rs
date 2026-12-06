@@ -14,7 +14,7 @@
 //! not use it yet. The detector itself sits behind the `detector` feature, so
 //! this module takes plain boxes.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::policy::Preset;
 use super::quality::Frame;
@@ -34,7 +34,7 @@ pub struct Found {
     pub area: [f32; 4],
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Category {
     /// A vehicle is the subject.
@@ -47,7 +47,7 @@ pub enum Category {
     Scene,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Part {
     /// Sharpest tile inside the subject's box (the whole frame without one).
@@ -64,7 +64,7 @@ pub enum Part {
     Exposure,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Scored {
     pub part: Part,

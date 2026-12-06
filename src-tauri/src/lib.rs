@@ -9,11 +9,15 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use framescout_core::analyze::subject::{model_name, model_path};
 use framescout_core::analyze::Score;
+#[cfg(feature = "detector")]
+use framescout_core::analyze::Subject;
 use framescout_core::ingest;
 use framescout_core::{
-    Card, CopyPlan, CopyProgress, CopyReport, DerivedKind, FinishOptions, FinishPlan, FinishReport,
-    FinishSummary, Library, MarkUpdate, Photo, Shoot, SystemBin, UndoReport,
+    Card, CopyPlan, CopyProgress, CopyReport, DerivedKind, Destination, FinishOptions, FinishPlan,
+    FinishReport, FinishSummary, Held, HoldingFolder, Library, MarkUpdate, Photo, RecycleBin,
+    Shoot, SystemBin, UndoReport,
 };
 use rayon::prelude::*;
 use serde::Serialize;
@@ -27,6 +31,54 @@ struct AppState {
     data_dir: PathBuf,
     /// Set while a card import runs: the card's label, and the flag that stops it.
     import: Mutex<Option<(String, Arc<AtomicBool>)>>,
+    /// Set while a finishing run or its undo moves files. Only one of those
+    /// runs at a time, and never during a card import: each of them changes
+    /// which files a shoot has.
+    moving: Arc<AtomicBool>,
+    /// The subject detector's model file, when the app was built with the
+    /// detector and a model is on this machine. `None`: no subject analysis.
+    subject_model: Option<PathBuf>,
+    /// The detector, loaded by the first job that needs it.
+    #[cfg(feature = "detector")]
+    finder: Arc<Mutex<Option<Arc<framescout_core::analyze::subject::Finder>>>>,
+}
+
+/// Where the detector's model is: the file `FRAMESCOUT_MODEL` names, else
+/// `models\owlv2\model.onnx` or `models\yolox_s.onnx` in the app's data
+/// folder or in a folder above the working directory (the repository's
+/// `models` folder when run from source).
+fn find_subject_model(data_dir: &Path) -> Option<PathBuf> {
+    if !cfg!(feature = "detector") {
+        return None;
+    }
+    let named = std::env::var_os("FRAMESCOUT_MODEL").map(PathBuf::from);
+    let mut roots = vec![data_dir.to_path_buf()];
+    if let Ok(here) = std::env::current_dir() {
+        roots.extend(here.ancestors().map(Path::to_path_buf));
+    }
+    model_path(named.as_deref(), &roots)
+}
+
+/// Holds [`AppState::moving`] until dropped.
+struct Moving(Arc<AtomicBool>);
+
+impl Drop for Moving {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+/// The error when files are already being moved or copied.
+const BUSY: &str = "shoot-busy";
+
+/// Claims the right to move files, or says that something else is at it.
+fn begin_moving(state: &AppState) -> CommandResult<Moving> {
+    // Held across both checks, so a card import cannot start in between.
+    let import = state.import.lock().unwrap_or_else(|p| p.into_inner());
+    if import.is_some() || state.moving.swap(true, Ordering::SeqCst) {
+        return Err(BUSY.into());
+    }
+    Ok(Moving(state.moving.clone()))
 }
 
 #[derive(Clone, Serialize)]
@@ -52,6 +104,29 @@ struct ImportDone {
 struct OpenedShoot {
     shoot: Shoot,
     photos: Vec<Photo>,
+    /// The detector that scores this shoot's photos ("OWLv2", "YOLOX");
+    /// `None` when there is none, and bursts are ordered by sharpness alone.
+    subject_model: Option<&'static str>,
+}
+
+#[cfg(feature = "detector")]
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SubjectEvent {
+    photo_id: String,
+    subject: Subject,
+}
+
+#[cfg(feature = "detector")]
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SubjectProgress {
+    shoot_id: String,
+    /// Photos looked at in this run, and how many it set out to look at.
+    done: usize,
+    total: usize,
+    /// Why the detector could not be started, when it could not.
+    error: Option<String>,
 }
 
 #[derive(Clone, Serialize)]
@@ -83,9 +158,14 @@ fn to_message(error: anyhow::Error) -> String {
     format!("{error:#}")
 }
 
+// Every command that reads the library or a disk is `async` and does its
+// work on a blocking thread: a command that is not `async` runs on the
+// window's own thread, and the window stops answering while it waits.
+
 #[tauri::command]
-fn list_shoots(state: State<'_, AppState>) -> CommandResult<Vec<Shoot>> {
-    state.library.shoots().map_err(to_message)
+async fn list_shoots(state: State<'_, AppState>) -> CommandResult<Vec<Shoot>> {
+    let library = state.library.clone();
+    blocking(move || library.shoots()).await
 }
 
 #[tauri::command]
@@ -94,27 +174,73 @@ async fn import_folder(
     state: State<'_, AppState>,
     path: String,
 ) -> CommandResult<OpenedShoot> {
+    // An import drops the records of photos no longer in the folder. While
+    // a finishing run or its undo moves files, or a card is copied, the
+    // folder is not what it will be, so the import waits for them.
+    let moving = begin_moving(&state)?;
     let library = state.library.clone();
-    let shoot =
-        tauri::async_runtime::spawn_blocking(move || library.import_folder(&PathBuf::from(path)))
-            .await
-            .map_err(|error| error.to_string())?
-            .map_err(to_message)?;
-    open(&app, &state, shoot)
+    let shoot = tauri::async_runtime::spawn_blocking(move || {
+        let _moving = moving;
+        library.import_folder(&PathBuf::from(path))
+    })
+    .await
+    .map_err(|error| error.to_string())?
+    .map_err(to_message)?;
+    let library = state.library.clone();
+    let model = state.subject_model.as_deref().map(model_name);
+    let opened = blocking(move || {
+        let photos = library.photos(&shoot.id)?;
+        Ok(OpenedShoot {
+            shoot,
+            photos,
+            subject_model: model,
+        })
+    })
+    .await?;
+    allow_reading(&app, &opened.shoot);
+    start_cache_job(app, &state, &opened.shoot.id, &opened.photos);
+    Ok(opened)
+}
+
+/// Lets the interface read the photos of a shoot's folder, so the loupe can
+/// show the camera's own JPEG one pixel to one. The asset protocol only
+/// serves files; nothing in the folder can be changed through it.
+fn allow_reading(app: &AppHandle, shoot: &Shoot) {
+    let _ = app
+        .asset_protocol_scope()
+        .allow_directory(Path::new(&shoot.root), true);
+}
+
+/// A shoot and its photos as they are now. `model` is the detector's model
+/// file, when there is one.
+fn load_shoot(
+    library: &Library,
+    shoot_id: &str,
+    model: Option<&Path>,
+) -> anyhow::Result<OpenedShoot> {
+    let shoot = library
+        .shoot(shoot_id)?
+        .ok_or_else(|| anyhow::anyhow!("unknown shoot {shoot_id}"))?;
+    let photos = library.photos(&shoot.id)?;
+    Ok(OpenedShoot {
+        shoot,
+        photos,
+        subject_model: model.map(model_name),
+    })
 }
 
 #[tauri::command]
-fn open_shoot(
+async fn open_shoot(
     app: AppHandle,
     state: State<'_, AppState>,
     shoot_id: String,
 ) -> CommandResult<OpenedShoot> {
-    let shoot = state
-        .library
-        .shoot(&shoot_id)
-        .map_err(to_message)?
-        .ok_or_else(|| format!("unknown shoot {shoot_id}"))?;
-    open(&app, &state, shoot)
+    let library = state.library.clone();
+    let model = state.subject_model.clone();
+    let opened = blocking(move || load_shoot(&library, &shoot_id, model.as_deref())).await?;
+    allow_reading(&app, &opened.shoot);
+    start_cache_job(app, &state, &opened.shoot.id, &opened.photos);
+    Ok(opened)
 }
 
 /// Generates (or finds) the review preview for one photo. The UI calls this
@@ -134,8 +260,9 @@ async fn ensure_preview(state: State<'_, AppState>, photo_id: String) -> Command
 
 /// Stores keep/reject, stars and colour for a batch of photos at once.
 #[tauri::command]
-fn apply_marks(state: State<'_, AppState>, updates: Vec<MarkUpdate>) -> CommandResult<()> {
-    state.library.apply_marks(&updates).map_err(to_message)
+async fn apply_marks(state: State<'_, AppState>, updates: Vec<MarkUpdate>) -> CommandResult<()> {
+    let library = state.library.clone();
+    blocking(move || library.apply_marks(&updates)).await
 }
 
 /// Runs library work that touches many files off the interface thread.
@@ -148,25 +275,125 @@ async fn blocking<T: Send + 'static>(
         .map_err(to_message)
 }
 
-/// What finishing the shoot would do. Changes nothing.
-#[tauri::command]
-async fn finish_plan(state: State<'_, AppState>, shoot_id: String) -> CommandResult<FinishPlan> {
-    let library = state.library.clone();
-    blocking(move || library.finish_plan(&shoot_id, &SystemBin)).await
+/// The folder a shoot was imported from.
+fn shoot_root(library: &Library, shoot_id: &str) -> anyhow::Result<PathBuf> {
+    let shoot = library
+        .shoot(shoot_id)?
+        .ok_or_else(|| anyhow::anyhow!("unknown shoot {shoot_id}"))?;
+    Ok(PathBuf::from(shoot.root))
 }
 
-/// Moves rejects to the Recycle Bin and writes sidecars, as the options say.
-/// The interface calls this only after the user has confirmed the plan.
+/// The place rejects are moved to: the holding folder `确定删除` on the
+/// photos' own drive, or the Windows Recycle Bin.
+fn bin_for(destination: Destination) -> Box<dyn RecycleBin> {
+    match destination {
+        Destination::Holding => Box::new(HoldingFolder::system()),
+        Destination::RecycleBin => Box::new(SystemBin),
+    }
+}
+
+/// What finishing the shoot would do with its rejects going to
+/// `destination`. Changes nothing.
+#[tauri::command]
+async fn finish_plan(
+    state: State<'_, AppState>,
+    shoot_id: String,
+    destination: Destination,
+) -> CommandResult<FinishPlan> {
+    let library = state.library.clone();
+    blocking(move || library.finish_plan(&shoot_id, bin_for(destination).as_ref())).await
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct FinishProgress {
+    shoot_id: String,
+    /// Photos moved so far, and how many are to move.
+    done: u32,
+    total: u32,
+}
+
+/// Moves rejects to the holding folder or the Recycle Bin and writes
+/// sidecars, as the options say. The interface calls this only after the
+/// user has confirmed the plan, and passes that plan's `token`: if the shoot
+/// has changed since, nothing is done (`plan-changed`). Refused while other
+/// files are moving (`shoot-busy`). Emits `finish-progress` as photos move.
 #[tauri::command]
 async fn finish_shoot(
+    app: AppHandle,
     state: State<'_, AppState>,
     shoot_id: String,
     options: FinishOptions,
+    token: String,
 ) -> CommandResult<FinishReport> {
+    let moving = begin_moving(&state)?;
     // Stop filling the cache for photos that are about to leave.
     state.job_generation.fetch_add(1, Ordering::SeqCst);
     let library = state.library.clone();
-    blocking(move || library.finish(&shoot_id, &options, &SystemBin)).await
+    let events = app.clone();
+    let id = shoot_id.clone();
+    let report = blocking(move || {
+        let _moving = moving;
+        let progress = |done, total| {
+            let _ = app.emit(
+                "finish-progress",
+                FinishProgress {
+                    shoot_id: shoot_id.clone(),
+                    done,
+                    total,
+                },
+            );
+        };
+        library.finish_confirmed(
+            &shoot_id,
+            &options,
+            &token,
+            bin_for(options.destination).as_ref(),
+            &progress,
+        )
+    })
+    .await;
+    if report.is_err() {
+        // Nothing or not everything moved, and the shoot stays open: the
+        // previews and scores stopped above carry on. After a run that
+        // went through, the interface opens the shoot again, which does it.
+        let library = state.library.clone();
+        let of = id.clone();
+        if let Ok(photos) = blocking(move || library.photos(&of)).await {
+            start_cache_job(events, &state, &id, &photos);
+        }
+    }
+    report
+}
+
+/// The folder a shoot's rejects are held in (`确定删除` at the root of its
+/// drive) and how much is in it. `None` when the shoot is on a drive files
+/// are never moved on. Reads only.
+#[tauri::command]
+async fn holding_folder(
+    state: State<'_, AppState>,
+    shoot_id: String,
+) -> CommandResult<Option<Held>> {
+    let library = state.library.clone();
+    blocking(move || Ok(HoldingFolder::system().held(&shoot_root(&library, &shoot_id)?))).await
+}
+
+/// Shows a shoot's holding folder in Explorer. The folder is worked out
+/// here from the shoot, so nothing else can be opened through this command.
+#[tauri::command]
+async fn open_holding_folder(state: State<'_, AppState>, shoot_id: String) -> CommandResult<()> {
+    let library = state.library.clone();
+    blocking(move || {
+        let held = HoldingFolder::system()
+            .held(&shoot_root(&library, &shoot_id)?)
+            .filter(|held| held.exists)
+            .ok_or_else(|| anyhow::anyhow!("holding-folder-missing"))?;
+        std::process::Command::new("explorer.exe")
+            .arg(&held.path)
+            .spawn()?;
+        Ok(())
+    })
+    .await
 }
 
 /// The latest finishing run of the shoot that can still be taken back.
@@ -179,12 +406,18 @@ async fn last_finish(
     blocking(move || library.last_finish(&shoot_id)).await
 }
 
-/// Takes a finishing run back: files return from the Recycle Bin, sidecars
-/// return to what they were.
+/// Takes a finishing run back: files return from where the run moved them
+/// (the holding folder or the Recycle Bin), sidecars return to what they were.
 #[tauri::command]
 async fn undo_finish(state: State<'_, AppState>, batch_id: String) -> CommandResult<UndoReport> {
+    let moving = begin_moving(&state)?;
     let library = state.library.clone();
-    blocking(move || library.undo_finish(&batch_id, &SystemBin)).await
+    blocking(move || {
+        let _moving = moving;
+        let destination = library.finish_destination(&batch_id)?;
+        library.undo_finish(&batch_id, bin_for(destination).as_ref())
+    })
+    .await
 }
 
 /// The memory cards plugged in now.
@@ -248,6 +481,9 @@ fn start_card_import(
         let mut running = state.import.lock().unwrap_or_else(|p| p.into_inner());
         if running.is_some() {
             return Err("import-running".into());
+        }
+        if state.moving.load(Ordering::SeqCst) {
+            return Err(BUSY.into());
         }
         *running = Some((label.clone(), stop.clone()));
     }
@@ -386,14 +622,16 @@ fn card_import_running(state: State<'_, AppState>) -> Option<String> {
 /// A shoot's photos as they are now, without starting the cache job: used
 /// while a card import adds photos to it.
 #[tauri::command]
-fn shoot_photos(state: State<'_, AppState>, shoot_id: String) -> CommandResult<OpenedShoot> {
-    let shoot = state
-        .library
-        .shoot(&shoot_id)
-        .map_err(to_message)?
-        .ok_or_else(|| format!("unknown shoot {shoot_id}"))?;
-    let photos = state.library.photos(&shoot.id).map_err(to_message)?;
-    Ok(OpenedShoot { shoot, photos })
+async fn shoot_photos(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    shoot_id: String,
+) -> CommandResult<OpenedShoot> {
+    let library = state.library.clone();
+    let model = state.subject_model.clone();
+    let opened = blocking(move || load_shoot(&library, &shoot_id, model.as_deref())).await?;
+    allow_reading(&app, &opened.shoot);
+    Ok(opened)
 }
 
 /// How often the drives are looked at for a memory card.
@@ -467,12 +705,6 @@ fn derive_and_announce(app: &AppHandle, library: &Library, id: &str) {
     }
 }
 
-fn open(app: &AppHandle, state: &State<'_, AppState>, shoot: Shoot) -> CommandResult<OpenedShoot> {
-    let photos = state.library.photos(&shoot.id).map_err(to_message)?;
-    start_cache_job(app.clone(), state, &shoot.id, &photos);
-    Ok(OpenedShoot { shoot, photos })
-}
-
 /// How many photos are processed together. Batches run in capture order, so
 /// the first screen of the grid fills first; photos inside a batch run in
 /// parallel.
@@ -487,6 +719,11 @@ fn start_cache_job(app: AppHandle, state: &State<'_, AppState>, shoot_id: &str, 
     let pool = state.pool.clone();
     let shoot_id = shoot_id.to_string();
     let ids: Vec<String> = photos.iter().map(|photo| photo.id.clone()).collect();
+    #[cfg(feature = "detector")]
+    let detector = state
+        .subject_model
+        .clone()
+        .map(|model| (model, state.finder.clone()));
 
     std::thread::spawn(move || {
         let total = ids.len();
@@ -514,7 +751,106 @@ fn start_cache_job(app: AppHandle, state: &State<'_, AppState>, shoot_id: &str, 
             });
             emit_progress(done.load(Ordering::Relaxed));
         }
+        // With every preview made, the detector looks at the photos.
+        #[cfg(feature = "detector")]
+        if let Some((model, finder)) = detector {
+            let still_wanted = || current.load(Ordering::SeqCst) == generation;
+            subject_job(
+                &app,
+                &library,
+                &pool,
+                &finder,
+                &model,
+                &shoot_id,
+                &still_wanted,
+            );
+        }
     });
+}
+
+/// How many photos the detector's job takes on between progress reports.
+#[cfg(feature = "detector")]
+const SUBJECT_BATCH: usize = 16;
+
+/// Looks at every photo of the shoot the detector has not seen in its
+/// current version, stores what it finds and announces it (`subject`).
+/// Photos are read and measured in parallel; the detector itself takes one
+/// call at a time. Stops between two photos once `still_wanted` says no
+/// (another shoot was opened, or a finishing run began). Reads only.
+#[cfg(feature = "detector")]
+fn subject_job(
+    app: &AppHandle,
+    library: &Arc<Library>,
+    pool: &rayon::ThreadPool,
+    finder: &Mutex<Option<Arc<framescout_core::analyze::subject::Finder>>>,
+    model: &Path,
+    shoot_id: &str,
+    still_wanted: &(dyn Fn() -> bool + Sync),
+) {
+    use framescout_core::analyze::subject::{analyse, Finder};
+
+    let name = model_name(model);
+    let Ok(jobs) = library.subjects_pending(shoot_id, name) else {
+        return;
+    };
+    let total = jobs.len();
+    let report = |done: usize, error: Option<String>| {
+        let _ = app.emit(
+            "subject-progress",
+            SubjectProgress {
+                shoot_id: shoot_id.to_string(),
+                done,
+                total,
+                error,
+            },
+        );
+    };
+    report(0, None);
+    if jobs.is_empty() {
+        return;
+    }
+    // Loading takes a few seconds and happens once for the app's run.
+    let finder = {
+        let mut slot = finder.lock().unwrap_or_else(|p| p.into_inner());
+        match slot.as_ref() {
+            Some(finder) => finder.clone(),
+            None => match Finder::load(model) {
+                Ok(loaded) => slot.insert(Arc::new(loaded)).clone(),
+                Err(error) => {
+                    report(0, Some(to_message(error)));
+                    return;
+                }
+            },
+        }
+    };
+    let done = AtomicUsize::new(0);
+    for batch in jobs.chunks(SUBJECT_BATCH) {
+        if !still_wanted() {
+            return;
+        }
+        pool.install(|| {
+            batch.par_iter().for_each(|job| {
+                if !still_wanted() {
+                    return;
+                }
+                // A photo that cannot be read now stays to be looked at the
+                // next time the shoot is opened.
+                if let Ok(subject) = analyse(&finder, &job.jpeg, job.orientation) {
+                    if library.store_subject(job, name, &subject).is_ok() {
+                        let _ = app.emit(
+                            "subject",
+                            SubjectEvent {
+                                photo_id: job.photo_id.clone(),
+                                subject,
+                            },
+                        );
+                    }
+                }
+                done.fetch_add(1, Ordering::Relaxed);
+            });
+        });
+        report(done.load(Ordering::Relaxed), None);
+    }
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -543,8 +879,12 @@ pub fn run() {
                 library: Arc::new(library),
                 job_generation: Arc::new(AtomicU64::new(0)),
                 pool: Arc::new(pool),
+                subject_model: find_subject_model(&data_dir),
                 data_dir,
                 import: Mutex::new(None),
+                moving: Arc::new(AtomicBool::new(false)),
+                #[cfg(feature = "detector")]
+                finder: Arc::new(Mutex::new(None)),
             });
             watch_cards(app.handle().clone());
             Ok(())
@@ -559,6 +899,8 @@ pub fn run() {
             finish_shoot,
             last_finish,
             undo_finish,
+            holding_folder,
+            open_holding_folder,
             list_cards,
             card_from_folder,
             plan_card_import,
@@ -569,4 +911,49 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running FrameScout");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn without_a_model_the_app_still_opens_a_shoot() {
+        let photos_dir = tempfile::tempdir().unwrap();
+        let data_dir = tempfile::tempdir().unwrap();
+        std::fs::write(photos_dir.path().join("a.jpg"), b"not much of a photo").unwrap();
+        let library = Library::open(data_dir.path()).unwrap();
+        let shoot = library.import_folder(photos_dir.path()).unwrap();
+
+        let opened = load_shoot(&library, &shoot.id, None).unwrap();
+
+        assert_eq!(opened.subject_model, None);
+        assert_eq!(opened.photos.len(), 1);
+        assert_eq!(opened.photos[0].subject, None);
+        // With a model on the machine the interface is told which one.
+        let model = data_dir
+            .path()
+            .join("models")
+            .join("owlv2")
+            .join("model.onnx");
+        let opened = load_shoot(&library, &shoot.id, Some(&model)).unwrap();
+        assert_eq!(opened.subject_model, Some("OWLv2"));
+    }
+
+    #[test]
+    fn no_model_is_looked_for_in_a_build_without_the_detector() {
+        let data_dir = tempfile::tempdir().unwrap();
+        let model = data_dir.path().join("models").join("yolox_s.onnx");
+        std::fs::create_dir_all(model.parent().unwrap()).unwrap();
+        std::fs::write(&model, b"onnx").unwrap();
+
+        let found = find_subject_model(data_dir.path());
+
+        if cfg!(feature = "detector") {
+            // `FRAMESCOUT_MODEL`, when set on this machine, comes first.
+            assert!(found.is_some());
+        } else {
+            assert_eq!(found, None);
+        }
+    }
 }
