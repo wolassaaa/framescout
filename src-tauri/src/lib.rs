@@ -42,6 +42,9 @@ struct AppState {
     /// The detector, loaded by the first job that needs it.
     #[cfg(feature = "detector")]
     finder: Arc<Mutex<Option<Arc<framescout_core::analyze::subject::Finder>>>>,
+    /// The shoots a detector job is looking at: one job per shoot at a time.
+    #[cfg(feature = "detector")]
+    detecting: Busy,
 }
 
 /// Where the detector's model is: the file `FRAMESCOUT_MODEL` names, else
@@ -493,6 +496,7 @@ fn start_card_import(
     let data_dir = state.data_dir.clone();
     std::thread::spawn(move || {
         let mut shoot_id: Option<String> = None;
+        let copying = Arc::new(AtomicBool::new(true));
         // Whatever happens in the copy, the import ends and says so; a
         // panic must not leave the interface waiting and the next import refused.
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -503,11 +507,13 @@ fn start_card_import(
                 &data_dir,
                 (&card_root, &label),
                 &dest,
-                &stop,
+                (&stop, &copying),
                 &mut shoot_id,
             )
         }))
         .unwrap_or_else(|_| Err(anyhow::anyhow!("the copy stopped on an internal error")));
+        // The detector following the copy takes one last look, then ends.
+        copying.store(false, Ordering::SeqCst);
         let done = match result {
             Ok(report) => ImportDone {
                 report: Some(report),
@@ -536,9 +542,13 @@ fn copy_card(
     data_dir: &Path,
     (card_root, label): (&str, &str),
     dest: &str,
-    stop: &AtomicBool,
+    (stop, copying): (&AtomicBool, &Arc<AtomicBool>),
     shoot_id: &mut Option<String>,
 ) -> anyhow::Result<CopyReport> {
+    #[cfg(not(feature = "detector"))]
+    let _ = copying;
+    #[cfg(feature = "detector")]
+    let mut following = false;
     let dest = PathBuf::from(dest);
     let plan = ingest::plan_copy(Path::new(card_root), &dest)?;
     let mut landed = Vec::new();
@@ -573,6 +583,15 @@ fn copy_card(
                 return false;
             }
             last = Instant::now();
+            // The detector looks at the photos as they land, so the shoot is
+            // scored about when the card is copied, not after it is opened.
+            #[cfg(feature = "detector")]
+            if !following {
+                if let Some(id) = shoot_id.clone() {
+                    following = true;
+                    follow_card(app, id, copying.clone());
+                }
+            }
             let _ = app.emit(
                 "import-progress",
                 ImportProgress {
@@ -741,24 +760,11 @@ fn start_cache_job(app: AppHandle, state: &State<'_, AppState>, shoot_id: &str, 
     // running them together had 120 photos fully looked at in 19.5 s
     // instead of 26, while the thumbnails took 12.5 s instead of 10.
     #[cfg(feature = "detector")]
-    if let Some(model) = state.subject_model.clone() {
-        let (app, library, pool) = (app.clone(), state.library.clone(), state.pool.clone());
-        let (finder, current, shoot_id) = (
-            state.finder.clone(),
-            state.job_generation.clone(),
-            shoot_id.to_string(),
-        );
+    if let Some(detector) = Detector::from_state(&app, state) {
+        let (current, shoot_id) = (state.job_generation.clone(), shoot_id.to_string());
         std::thread::spawn(move || {
             let still_wanted = || current.load(Ordering::SeqCst) == generation;
-            subject_job(
-                &app,
-                &library,
-                &pool,
-                &finder,
-                &model,
-                &shoot_id,
-                &still_wanted,
-            );
+            detector.look(&shoot_id, &still_wanted);
         });
     }
 
@@ -803,89 +809,206 @@ const SUBJECT_BATCH: usize = 16;
 #[cfg(feature = "detector")]
 const SUBJECT_THREADS: usize = 4;
 
-/// Looks at every photo of the shoot the detector has not seen in its
-/// current version, stores what it finds and announces it (`subject`).
-/// Photos are read and measured in parallel; the detector itself takes one
-/// call at a time. Stops between two photos once `still_wanted` says no
-/// (another shoot was opened, or a finishing run began). Reads only.
+/// What a detector job needs from the app, taken out of its state.
 #[cfg(feature = "detector")]
-fn subject_job(
-    app: &AppHandle,
-    library: &Arc<Library>,
-    pool: &rayon::ThreadPool,
-    finder: &Mutex<Option<Arc<framescout_core::analyze::subject::Finder>>>,
-    model: &Path,
-    shoot_id: &str,
-    still_wanted: &(dyn Fn() -> bool + Sync),
-) {
-    use framescout_core::analyze::subject::{analyse, Finder};
+#[derive(Clone)]
+struct Detector {
+    app: AppHandle,
+    library: Arc<Library>,
+    pool: Arc<rayon::ThreadPool>,
+    finder: Arc<Mutex<Option<Arc<framescout_core::analyze::subject::Finder>>>>,
+    model: PathBuf,
+    detecting: Busy,
+}
 
-    let name = model_name(model);
-    let Ok(jobs) = library.subjects_pending(shoot_id, name) else {
-        return;
-    };
-    let total = jobs.len();
-    let report = |done: usize, error: Option<String>| {
-        let _ = app.emit(
-            "subject-progress",
-            SubjectProgress {
-                shoot_id: shoot_id.to_string(),
-                done,
-                total,
-                error,
-            },
-        );
-    };
-    report(0, None);
-    if jobs.is_empty() {
-        return;
+#[cfg(feature = "detector")]
+impl Detector {
+    /// None when there is no model on this machine.
+    fn from_state(app: &AppHandle, state: &AppState) -> Option<Self> {
+        Some(Self {
+            app: app.clone(),
+            library: state.library.clone(),
+            pool: state.pool.clone(),
+            finder: state.finder.clone(),
+            model: state.subject_model.clone()?,
+            detecting: state.detecting.clone(),
+        })
     }
-    // Loading takes a few seconds and happens once for the app's run.
-    let finder = {
-        let mut slot = finder.lock().unwrap_or_else(|p| p.into_inner());
-        match slot.as_ref() {
-            Some(finder) => finder.clone(),
-            None => match Finder::load(model) {
-                Ok(loaded) => slot.insert(Arc::new(loaded)).clone(),
-                Err(error) => {
-                    report(0, Some(to_message(error)));
-                    return;
-                }
-            },
+
+    /// Looks at every photo of the shoot the detector has not seen in its
+    /// current version, stores what it finds and announces it (`subject`),
+    /// and says how many it looked at. Photos are read and measured in
+    /// parallel; the detector itself takes one call at a time. Waits while
+    /// another job is at this shoot, and stops between two photos once
+    /// `still_wanted` says no (another shoot was opened). Reads only.
+    fn look(&self, shoot_id: &str, still_wanted: &(dyn Fn() -> bool + Sync)) -> usize {
+        use framescout_core::analyze::subject::{analyse, Finder};
+
+        let Some(_claim) = claim_when_free(&self.detecting, shoot_id, still_wanted) else {
+            return 0;
+        };
+        let (app, library) = (&self.app, &self.library);
+        let name = model_name(&self.model);
+        let Ok(jobs) = library.subjects_pending(shoot_id, name) else {
+            return 0;
+        };
+        let total = jobs.len();
+        let report = |done: usize, error: Option<String>| {
+            let _ = app.emit(
+                "subject-progress",
+                SubjectProgress {
+                    shoot_id: shoot_id.to_string(),
+                    done,
+                    total,
+                    error,
+                },
+            );
+        };
+        report(0, None);
+        if jobs.is_empty() {
+            return 0;
         }
+        // Loading takes a few seconds and happens once for the app's run.
+        let finder = {
+            let mut slot = self.finder.lock().unwrap_or_else(|p| p.into_inner());
+            match slot.as_ref() {
+                Some(finder) => finder.clone(),
+                None => match Finder::load(&self.model) {
+                    Ok(loaded) => slot.insert(Arc::new(loaded)).clone(),
+                    Err(error) => {
+                        report(0, Some(to_message(error)));
+                        return 0;
+                    }
+                },
+            }
+        };
+        let done = AtomicUsize::new(0);
+        for batch in jobs.chunks(SUBJECT_BATCH) {
+            if !still_wanted() {
+                break;
+            }
+            // One task per share of the batch: never more than SUBJECT_THREADS
+            // photos in hand, however many threads the pool has.
+            let share = batch.len().div_ceil(SUBJECT_THREADS).max(1);
+            self.pool.install(|| {
+                batch.par_chunks(share).for_each(|jobs| {
+                    for job in jobs {
+                        if !still_wanted() {
+                            return;
+                        }
+                        // A photo that cannot be read now stays to be looked at
+                        // the next time the shoot is opened.
+                        if let Ok(subject) = analyse(&finder, &job.jpeg, job.orientation) {
+                            if library.store_subject(job, name, &subject).is_ok() {
+                                let _ = app.emit(
+                                    "subject",
+                                    SubjectEvent {
+                                        photo_id: job.photo_id.clone(),
+                                        subject,
+                                    },
+                                );
+                            }
+                        }
+                        done.fetch_add(1, Ordering::Relaxed);
+                    }
+                });
+            });
+            report(done.load(Ordering::Relaxed), None);
+        }
+        done.load(Ordering::Relaxed)
+    }
+}
+
+/// Starts the detector on a shoot a card import is filling, if there is a
+/// model. It runs beside the copy, which reads the card on its own thread.
+#[cfg(feature = "detector")]
+fn follow_card(app: &AppHandle, shoot_id: String, copying: Arc<AtomicBool>) {
+    let Some(state) = app.try_state::<AppState>() else {
+        return;
     };
-    let done = AtomicUsize::new(0);
-    for batch in jobs.chunks(SUBJECT_BATCH) {
-        if !still_wanted() {
+    let Some(detector) = Detector::from_state(app, &state) else {
+        return;
+    };
+    std::thread::spawn(move || {
+        follow_copy(&copying, FOLLOW_PAUSE, || {
+            detector.look(&shoot_id, &|| true)
+        });
+    });
+}
+
+/// How long the detector following a copy waits when it found nothing new.
+#[cfg(feature = "detector")]
+const FOLLOW_PAUSE: Duration = Duration::from_secs(1);
+
+/// Runs `pass` over a shoot a copy is still filling: again as photos land,
+/// and once more after the copy ends, so the last photos copied are looked
+/// at too. `pass` says how many photos it looked at; when none, the next
+/// pass waits `pause`.
+#[cfg_attr(not(feature = "detector"), allow(dead_code))]
+fn follow_copy(copying: &AtomicBool, pause: Duration, mut pass: impl FnMut() -> usize) {
+    loop {
+        let last = !copying.load(Ordering::SeqCst);
+        let seen = pass();
+        if last {
             return;
         }
-        // One task per share of the batch: never more than SUBJECT_THREADS
-        // photos in hand, however many threads the pool has.
-        let share = batch.len().div_ceil(SUBJECT_THREADS).max(1);
-        pool.install(|| {
-            batch.par_chunks(share).for_each(|jobs| {
-                for job in jobs {
-                    if !still_wanted() {
-                        return;
-                    }
-                    // A photo that cannot be read now stays to be looked at
-                    // the next time the shoot is opened.
-                    if let Ok(subject) = analyse(&finder, &job.jpeg, job.orientation) {
-                        if library.store_subject(job, name, &subject).is_ok() {
-                            let _ = app.emit(
-                                "subject",
-                                SubjectEvent {
-                                    photo_id: job.photo_id.clone(),
-                                    subject,
-                                },
-                            );
-                        }
-                    }
-                    done.fetch_add(1, Ordering::Relaxed);
-                }
-            });
-        });
-        report(done.load(Ordering::Relaxed), None);
+        if seen == 0 {
+            std::thread::sleep(pause);
+        }
+    }
+}
+
+/// Shoots some job is working on.
+#[cfg_attr(not(feature = "detector"), allow(dead_code))]
+type Busy = Arc<Mutex<HashSet<String>>>;
+
+/// A job's hold on a shoot; let go when dropped.
+#[cfg_attr(not(feature = "detector"), allow(dead_code))]
+struct Claim {
+    busy: Busy,
+    shoot_id: String,
+}
+
+#[cfg_attr(not(feature = "detector"), allow(dead_code))]
+impl Drop for Claim {
+    fn drop(&mut self) {
+        self.busy
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&self.shoot_id);
+    }
+}
+
+/// Holds the shoot for one job, or None when another job holds it.
+#[cfg_attr(not(feature = "detector"), allow(dead_code))]
+fn claim(busy: &Busy, shoot_id: &str) -> Option<Claim> {
+    let fresh = busy
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert(shoot_id.to_string());
+    fresh.then(|| Claim {
+        busy: busy.clone(),
+        shoot_id: shoot_id.to_string(),
+    })
+}
+
+/// How often a job waiting for a shoot looks again.
+#[cfg_attr(not(feature = "detector"), allow(dead_code))]
+const CLAIM_PAUSE: Duration = Duration::from_millis(200);
+
+/// Holds the shoot once no other job holds it, unless `still_wanted` says
+/// no first: a job for a shoot opened again waits for the one it replaces
+/// to stop between two photos, instead of the two looking at it together.
+#[cfg_attr(not(feature = "detector"), allow(dead_code))]
+fn claim_when_free(busy: &Busy, shoot_id: &str, still_wanted: &dyn Fn() -> bool) -> Option<Claim> {
+    loop {
+        if !still_wanted() {
+            return None;
+        }
+        if let Some(held) = claim(busy, shoot_id) {
+            return Some(held);
+        }
+        std::thread::sleep(CLAIM_PAUSE);
     }
 }
 
@@ -921,6 +1044,8 @@ pub fn run() {
                 moving: Arc::new(AtomicBool::new(false)),
                 #[cfg(feature = "detector")]
                 finder: Arc::new(Mutex::new(None)),
+                #[cfg(feature = "detector")]
+                detecting: Busy::default(),
             });
             watch_cards(app.handle().clone());
             Ok(())
@@ -952,6 +1077,33 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_copy_is_followed_until_one_look_after_it_ends() {
+        let copying = AtomicBool::new(true);
+        let mut passes = 0;
+        follow_copy(&copying, Duration::ZERO, || {
+            passes += 1;
+            // Photos land in the first two passes; the copy ends in the third.
+            if passes == 3 {
+                copying.store(false, Ordering::SeqCst);
+            }
+            usize::from(passes < 3)
+        });
+        // The third pass began while copying; a fourth looks once more after.
+        assert_eq!(passes, 4);
+    }
+
+    #[test]
+    fn one_job_holds_a_shoot_at_a_time() {
+        let busy = Busy::default();
+        let first = claim(&busy, "s").unwrap();
+        assert!(claim(&busy, "s").is_none());
+        assert!(claim(&busy, "other").is_some());
+        assert!(claim_when_free(&busy, "s", &|| false).is_none());
+        drop(first);
+        assert!(claim_when_free(&busy, "s", &|| true).is_some());
+    }
 
     #[test]
     fn without_a_model_the_app_still_opens_a_shoot() {
