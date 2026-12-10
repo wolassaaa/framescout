@@ -6,6 +6,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use anyhow::Context;
 use framescout_core::Library;
 use rayon::prelude::*;
 use serde_json::{json, Map, Value};
@@ -35,7 +36,10 @@ fn main() -> anyhow::Result<()> {
             .try_for_each(|photo| -> anyhow::Result<()> {
                 // Images and the quick sharpness pass, as the app's cache job makes them.
                 let prepared = library.prepare(&photo.id)?;
-                let (thumb, preview) = (prepared.thumb, prepared.preview);
+                let (thumb, preview) = (
+                    prepared.thumb,
+                    prepared.preview.context("prepare makes the preview")?,
+                );
                 photo.score = Some(prepared.score);
                 let thumb_name = format!("{}_t.jpg", photo.id);
                 let preview_name = format!("{}_p.jpg", photo.id);

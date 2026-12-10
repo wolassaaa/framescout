@@ -14,6 +14,7 @@ use framescout_core::analyze::Score;
 #[cfg(feature = "detector")]
 use framescout_core::analyze::Subject;
 use framescout_core::ingest;
+use framescout_core::library::eager_previews;
 use framescout_core::{
     Card, CopyPlan, CopyProgress, CopyReport, DerivedKind, Destination, FinishOptions, FinishPlan,
     FinishReport, FinishSummary, Held, HoldingFolder, Library, MarkUpdate, Photo, RecycleBin,
@@ -557,8 +558,9 @@ fn copy_card(
         // Thumbnails for the new photos, alongside the copy.
         let (app, library) = (app.clone(), library.clone());
         pool.spawn(move || {
+            let previews = eager_previews(library.cache_free_space());
             ids.par_iter()
-                .for_each(|id| derive_and_announce(&app, &library, id));
+                .for_each(|id| derive_and_announce(&app, &library, id, previews));
         });
         Ok(())
     };
@@ -670,8 +672,8 @@ fn watch_cards(app: AppHandle) {
 /// (one read of the source), then tells the window: `derived` for each image
 /// and `scored` with the suggestion. A photo that cannot be measured (too
 /// small, say) still gets its images.
-fn derive_and_announce(app: &AppHandle, library: &Library, id: &str) {
-    let (thumb, preview) = match library.prepare(id) {
+fn derive_and_announce(app: &AppHandle, library: &Library, id: &str, previews: bool) {
+    let (thumb, preview) = match library.prepare_with(id, previews) {
         Ok(prepared) => {
             let _ = app.emit(
                 "scored",
@@ -684,7 +686,16 @@ fn derive_and_announce(app: &AppHandle, library: &Library, id: &str) {
         }
         Err(error) => {
             eprintln!("measure {id}: {error:#}");
-            match library.ensure_all(id) {
+            let made = if previews {
+                library
+                    .ensure_all(id)
+                    .map(|(thumb, preview)| (thumb, Some(preview)))
+            } else {
+                library
+                    .ensure_derived(id, DerivedKind::Thumb)
+                    .map(|thumb| (thumb, None))
+            };
+            match made {
                 Ok(paths) => paths,
                 Err(error) => {
                     eprintln!("derive {id}: {error:#}");
@@ -693,7 +704,11 @@ fn derive_and_announce(app: &AppHandle, library: &Library, id: &str) {
             }
         }
     };
-    for (kind, path) in [("thumb", thumb), ("preview", preview)] {
+    let made = [("thumb", Some(thumb)), ("preview", preview)];
+    for (kind, path) in made
+        .into_iter()
+        .filter_map(|(kind, path)| Some((kind, path?)))
+    {
         let _ = app.emit(
             "derived",
             DerivedEvent {
@@ -712,6 +727,8 @@ const CACHE_BATCH: usize = 48;
 
 /// Generates thumbnail and preview for every photo, one source read each.
 /// The loupe asks for its own previews on demand, so it never waits on this.
+/// With the cache's drive short of room (`eager_previews`, checked before
+/// each batch) only thumbnails are made ahead.
 fn start_cache_job(app: AppHandle, state: &State<'_, AppState>, shoot_id: &str, photos: &[Photo]) {
     let generation = state.job_generation.fetch_add(1, Ordering::SeqCst) + 1;
     let current = state.job_generation.clone();
@@ -743,9 +760,10 @@ fn start_cache_job(app: AppHandle, state: &State<'_, AppState>, shoot_id: &str, 
             if current.load(Ordering::SeqCst) != generation {
                 return;
             }
+            let previews = eager_previews(library.cache_free_space());
             pool.install(|| {
                 batch.par_iter().for_each(|id| {
-                    derive_and_announce(&app, &library, id);
+                    derive_and_announce(&app, &library, id, previews);
                     done.fetch_add(1, Ordering::Relaxed);
                 });
             });

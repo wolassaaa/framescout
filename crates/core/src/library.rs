@@ -206,12 +206,50 @@ pub struct SubjectJob {
     pub derive_key: String,
 }
 
-/// A photo made ready to show: its cached images and its score.
+/// A photo made ready to show: its cached images and its score. `preview`
+/// is `None` when it was not asked for and is not in the cache.
 #[derive(Debug, Clone)]
 pub struct Prepared {
     pub thumb: PathBuf,
-    pub preview: PathBuf,
+    pub preview: Option<PathBuf>,
     pub score: Score,
+}
+
+/// Below this much free space on the cache's drive the background job
+/// makes thumbnails only: previews (about 1 MB each, against 60 KB for a
+/// thumbnail) are made when a photo is about to be shown. A library of
+/// 19,000 photos fills about 15 GB with previews, enough to fill a system
+/// drive that is short of room.
+pub const EAGER_PREVIEW_FREE: u64 = 25 * 1024 * 1024 * 1024;
+
+/// Whether the background job should make previews ahead of time, given the
+/// free bytes on the cache's drive (`None` when the system will not say).
+pub fn eager_previews(free: Option<u64>) -> bool {
+    free.is_none_or(|free| free >= EAGER_PREVIEW_FREE)
+}
+
+/// The bytes this user may still write on the drive that holds `path`.
+#[cfg(windows)]
+pub fn free_space(path: &Path) -> Option<u64> {
+    use windows::core::HSTRING;
+    use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let mut free = 0u64;
+    // SAFETY: `free` is one u64 that outlives the call.
+    unsafe {
+        GetDiskFreeSpaceExW(
+            &HSTRING::from(path.as_os_str()),
+            Some(&raw mut free),
+            None,
+            None,
+        )
+    }
+    .ok()
+    .map(|()| free)
+}
+
+#[cfg(not(windows))]
+pub fn free_space(_path: &Path) -> Option<u64> {
+    None
 }
 
 pub struct Library {
@@ -621,6 +659,18 @@ impl Library {
     /// source. A photo whose cache is already there is measured from its
     /// preview. Measures are stored, so each photo is measured once.
     pub fn prepare(&self, photo_id: &str) -> Result<Prepared> {
+        self.prepare_with(photo_id, true)
+    }
+
+    /// Free bytes on the drive that holds the cache; `None` when unknown.
+    pub fn cache_free_space(&self) -> Option<u64> {
+        free_space(&self.data_dir)
+    }
+
+    /// Like [`Library::prepare`]; without `previews` only the thumbnail is
+    /// made. The measure is the same either way: it comes from a decode at
+    /// preview size whether or not the preview is written.
+    pub fn prepare_with(&self, photo_id: &str, previews: bool) -> Result<Prepared> {
         let (jpeg_path, derive_key, orientation, exposure_time, stored): (
             String,
             String,
@@ -659,7 +709,7 @@ impl Library {
             (preview.as_path(), DerivedKind::Preview),
         ]
         .into_iter()
-        .filter(|(path, _)| !path.exists())
+        .filter(|(path, kind)| (previews || *kind == DerivedKind::Thumb) && !path.exists())
         .collect();
         let source = Path::new(&jpeg_path);
 
@@ -671,7 +721,7 @@ impl Library {
                 frame
             }
             None => {
-                let frame = if missing.is_empty() {
+                let frame = if missing.is_empty() && preview.exists() {
                     analyze::measure_preview(&preview)?
                 } else {
                     derive::generate_and_measure(source, &missing, orientation)?
@@ -697,6 +747,7 @@ impl Library {
                 frame
             }
         };
+        let preview = preview.exists().then_some(preview);
         Ok(Prepared {
             thumb,
             preview,
@@ -993,7 +1044,7 @@ mod tests {
 
         let sharp = library.prepare(&photos[0].id).unwrap();
         let flat = library.prepare(&photos[1].id).unwrap();
-        assert!(sharp.thumb.exists() && sharp.preview.exists());
+        assert!(sharp.thumb.exists() && sharp.preview.as_ref().is_some_and(|p| p.exists()));
         assert_eq!(sharp.score.verdict, analyze::Verdict::Keep);
         assert_eq!(flat.score.verdict, analyze::Verdict::Reject);
         assert_eq!(flat.score.reasons, vec![analyze::Reason::Blurry]);
@@ -1006,11 +1057,72 @@ mod tests {
         assert_eq!(loaded[1].score.as_ref(), Some(&flat.score));
 
         // A cache cleared by hand is regenerated without measuring again.
-        fs::remove_file(&sharp.preview).unwrap();
+        fs::remove_file(sharp.preview.as_ref().unwrap()).unwrap();
         let regenerated = library.prepare(&photos[0].id).unwrap();
-        assert!(regenerated.preview.exists());
+        assert!(regenerated.preview.is_some_and(|p| p.exists()));
         assert_eq!(regenerated.score, sharp.score);
         assert_eq!(before, fingerprint(photos_dir.path()));
+    }
+
+    #[test]
+    fn short_of_room_only_thumbnails_are_made_and_the_measure_is_the_same() {
+        let photos_dir = tempfile::tempdir().unwrap();
+        let full_dir = tempfile::tempdir().unwrap();
+        let lean_dir = tempfile::tempdir().unwrap();
+        RgbImage::from_fn(2000, 1300, |x, y| {
+            let value = if (x / 4 + y / 4) % 2 == 0 { 30 } else { 220 };
+            Rgb([value, value, value])
+        })
+        .save(photos_dir.path().join("a.jpg"))
+        .unwrap();
+        let before = fingerprint(photos_dir.path());
+        let open = |dir: &Path| {
+            let library = Library::open(dir).unwrap();
+            let shoot = library.import_folder(photos_dir.path()).unwrap();
+            let id = library.photos(&shoot.id).unwrap()[0].id.clone();
+            (library, id)
+        };
+        let (full, full_id) = open(full_dir.path());
+        let (lean, lean_id) = open(lean_dir.path());
+
+        let made = full.prepare_with(&full_id, true).unwrap();
+        let thin = lean.prepare_with(&lean_id, false).unwrap();
+        assert!(thin.thumb.exists());
+        assert_eq!(thin.preview, None);
+        let previews_in = |dir: &Path| {
+            walkdir::WalkDir::new(dir)
+                .into_iter()
+                .filter_map(Result::ok)
+                .filter(|entry| entry.file_name().to_string_lossy().ends_with("_p.jpg"))
+                .count()
+        };
+        assert_eq!(previews_in(lean_dir.path()), 0);
+        assert_eq!(previews_in(full_dir.path()), 1);
+        assert_eq!(thin.score, made.score);
+        // Measured once: with the thumbnail there and nothing missing, a
+        // second lean call reads the measure back instead of measuring a
+        // preview that is not there.
+        let again = lean.prepare_with(&lean_id, false).unwrap();
+        assert_eq!(again.score, made.score);
+        // The preview is made when it is asked for.
+        assert!(lean
+            .ensure_derived(&lean_id, DerivedKind::Preview)
+            .unwrap()
+            .exists());
+        assert!(lean
+            .prepare_with(&lean_id, false)
+            .unwrap()
+            .preview
+            .is_some());
+        assert_eq!(before, fingerprint(photos_dir.path()));
+    }
+
+    #[test]
+    fn previews_are_made_ahead_only_with_room_to_spare() {
+        assert!(eager_previews(None));
+        assert!(eager_previews(Some(EAGER_PREVIEW_FREE)));
+        assert!(!eager_previews(Some(EAGER_PREVIEW_FREE - 1)));
+        assert!(!eager_previews(Some(15 * 1024 * 1024 * 1024)));
     }
 
     #[test]

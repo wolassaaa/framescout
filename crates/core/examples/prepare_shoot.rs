@@ -27,7 +27,8 @@ use std::time::Instant;
 
 use anyhow::{bail, Context};
 use framescout_core::analyze::subject::{analyse, model_name, model_path, Finder};
-use framescout_core::library::Library;
+use framescout_core::library::{eager_previews, Library};
+use framescout_core::DerivedKind;
 use rayon::prelude::*;
 
 fn main() -> anyhow::Result<()> {
@@ -87,7 +88,12 @@ fn main() -> anyhow::Result<()> {
         println!("some of the folder could not be read: no photo record was removed");
     }
 
-    // Thumbnails, previews and quick scores.
+    // Thumbnails, previews and quick scores. With the cache's drive short of
+    // room, thumbnails only, as the app does.
+    let previews = eager_previews(library.cache_free_space());
+    if !previews {
+        println!("the cache's drive is short of room: thumbnails only, previews when shown");
+    }
     let cached = Instant::now();
     let done = AtomicUsize::new(0);
     let failed = AtomicUsize::new(0);
@@ -95,7 +101,16 @@ fn main() -> anyhow::Result<()> {
     let total = photos.len();
     pool.install(|| {
         photos.par_iter().for_each(|photo| {
-            if library.prepare(&photo.id).is_err() && library.ensure_all(&photo.id).is_err() {
+            let fallback = || {
+                if previews {
+                    library.ensure_all(&photo.id).map(|_| ())
+                } else {
+                    library
+                        .ensure_derived(&photo.id, DerivedKind::Thumb)
+                        .map(|_| ())
+                }
+            };
+            if library.prepare_with(&photo.id, previews).is_err() && fallback().is_err() {
                 failed.fetch_add(1, Ordering::Relaxed);
             }
             let done = done.fetch_add(1, Ordering::Relaxed) + 1;
