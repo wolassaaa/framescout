@@ -764,7 +764,7 @@ fn start_cache_job(app: AppHandle, state: &State<'_, AppState>, shoot_id: &str, 
         let (current, shoot_id) = (state.job_generation.clone(), shoot_id.to_string());
         std::thread::spawn(move || {
             let still_wanted = || current.load(Ordering::SeqCst) == generation;
-            detector.look(&shoot_id, &still_wanted);
+            detector.look(&shoot_id, &still_wanted, &Mutex::default(), true);
         });
     }
 
@@ -819,6 +819,8 @@ struct Detector {
     finder: Arc<Mutex<Option<Arc<framescout_core::analyze::subject::Finder>>>>,
     model: PathBuf,
     detecting: Busy,
+    /// Set while finishing moves files: a job following a copy stops then.
+    moving: Arc<AtomicBool>,
 }
 
 #[cfg(feature = "detector")]
@@ -832,26 +834,44 @@ impl Detector {
             finder: state.finder.clone(),
             model: state.subject_model.clone()?,
             detecting: state.detecting.clone(),
+            moving: state.moving.clone(),
         })
     }
 
     /// Looks at every photo of the shoot the detector has not seen in its
     /// current version, stores what it finds and announces it (`subject`),
-    /// and says how many it looked at. Photos are read and measured in
-    /// parallel; the detector itself takes one call at a time. Waits while
-    /// another job is at this shoot, and stops between two photos once
-    /// `still_wanted` says no (another shoot was opened). Reads only.
-    fn look(&self, shoot_id: &str, still_wanted: &(dyn Fn() -> bool + Sync)) -> usize {
+    /// and says how many it stored; None when the detector cannot start.
+    /// Photos are read and measured in parallel; the detector itself takes
+    /// one call at a time. Waits while another job is at this shoot, and
+    /// stops between two photos once `still_wanted` says no (another shoot
+    /// was opened). A photo that cannot be read goes into `unreadable` and
+    /// is not tried again by a job given the same set. With nothing to look
+    /// at, says so (clearing an earlier error) only when `announce_idle`.
+    /// Reads only.
+    fn look(
+        &self,
+        shoot_id: &str,
+        still_wanted: &(dyn Fn() -> bool + Sync),
+        unreadable: &Mutex<HashSet<String>>,
+        announce_idle: bool,
+    ) -> Option<usize> {
         use framescout_core::analyze::subject::{analyse, Finder};
 
         let Some(_claim) = claim_when_free(&self.detecting, shoot_id, still_wanted) else {
-            return 0;
+            return Some(0);
         };
         let (app, library) = (&self.app, &self.library);
         let name = model_name(&self.model);
-        let Ok(jobs) = library.subjects_pending(shoot_id, name) else {
-            return 0;
+        let Ok(mut jobs) = library.subjects_pending(shoot_id, name) else {
+            return Some(0);
         };
+        {
+            let unreadable = unreadable.lock().unwrap_or_else(|p| p.into_inner());
+            jobs.retain(|job| !unreadable.contains(&job.photo_id));
+        }
+        if jobs.is_empty() && !announce_idle {
+            return Some(0);
+        }
         let total = jobs.len();
         let report = |done: usize, error: Option<String>| {
             let _ = app.emit(
@@ -866,7 +886,7 @@ impl Detector {
         };
         report(0, None);
         if jobs.is_empty() {
-            return 0;
+            return Some(0);
         }
         // Loading takes a few seconds and happens once for the app's run.
         let finder = {
@@ -877,12 +897,13 @@ impl Detector {
                     Ok(loaded) => slot.insert(Arc::new(loaded)).clone(),
                     Err(error) => {
                         report(0, Some(to_message(error)));
-                        return 0;
+                        return None;
                     }
                 },
             }
         };
         let done = AtomicUsize::new(0);
+        let stored = AtomicUsize::new(0);
         for batch in jobs.chunks(SUBJECT_BATCH) {
             if !still_wanted() {
                 break;
@@ -898,15 +919,24 @@ impl Detector {
                         }
                         // A photo that cannot be read now stays to be looked at
                         // the next time the shoot is opened.
-                        if let Ok(subject) = analyse(&finder, &job.jpeg, job.orientation) {
-                            if library.store_subject(job, name, &subject).is_ok() {
-                                let _ = app.emit(
-                                    "subject",
-                                    SubjectEvent {
-                                        photo_id: job.photo_id.clone(),
-                                        subject,
-                                    },
-                                );
+                        match analyse(&finder, &job.jpeg, job.orientation) {
+                            Ok(subject) => {
+                                if library.store_subject(job, name, &subject).is_ok() {
+                                    stored.fetch_add(1, Ordering::Relaxed);
+                                    let _ = app.emit(
+                                        "subject",
+                                        SubjectEvent {
+                                            photo_id: job.photo_id.clone(),
+                                            subject,
+                                        },
+                                    );
+                                }
+                            }
+                            Err(_) => {
+                                unreadable
+                                    .lock()
+                                    .unwrap_or_else(|p| p.into_inner())
+                                    .insert(job.photo_id.clone());
                             }
                         }
                         done.fetch_add(1, Ordering::Relaxed);
@@ -915,7 +945,7 @@ impl Detector {
             });
             report(done.load(Ordering::Relaxed), None);
         }
-        done.load(Ordering::Relaxed)
+        Some(stored.load(Ordering::Relaxed))
     }
 }
 
@@ -930,8 +960,13 @@ fn follow_card(app: &AppHandle, shoot_id: String, copying: Arc<AtomicBool>) {
         return;
     };
     std::thread::spawn(move || {
+        // Finishing can start once the copy ends, while the last look runs:
+        // that look stops then, and the photos left wait for the shoot to be opened.
+        let moving = detector.moving.clone();
+        let still_wanted = move || !moving.load(Ordering::SeqCst);
+        let unreadable = Mutex::default();
         follow_copy(&copying, FOLLOW_PAUSE, || {
-            detector.look(&shoot_id, &|| true)
+            detector.look(&shoot_id, &still_wanted, &unreadable, false)
         });
     });
 }
@@ -943,12 +978,15 @@ const FOLLOW_PAUSE: Duration = Duration::from_secs(1);
 /// Runs `pass` over a shoot a copy is still filling: again as photos land,
 /// and once more after the copy ends, so the last photos copied are looked
 /// at too. `pass` says how many photos it looked at; when none, the next
-/// pass waits `pause`.
+/// pass waits `pause`. None from `pass` (the detector cannot start) ends it:
+/// trying again every `pause` would only say the same error again.
 #[cfg_attr(not(feature = "detector"), allow(dead_code))]
-fn follow_copy(copying: &AtomicBool, pause: Duration, mut pass: impl FnMut() -> usize) {
+fn follow_copy(copying: &AtomicBool, pause: Duration, mut pass: impl FnMut() -> Option<usize>) {
     loop {
         let last = !copying.load(Ordering::SeqCst);
-        let seen = pass();
+        let Some(seen) = pass() else {
+            return;
+        };
         if last {
             return;
         }
@@ -1094,10 +1132,21 @@ mod tests {
             if passes == 3 {
                 copying.store(false, Ordering::SeqCst);
             }
-            usize::from(passes < 3)
+            Some(usize::from(passes < 3))
         });
         // The third pass began while copying; a fourth looks once more after.
         assert_eq!(passes, 4);
+    }
+
+    #[test]
+    fn a_detector_that_cannot_start_is_not_tried_again() {
+        let copying = AtomicBool::new(true);
+        let mut passes = 0;
+        follow_copy(&copying, Duration::ZERO, || {
+            passes += 1;
+            None
+        });
+        assert_eq!(passes, 1);
     }
 
     #[test]

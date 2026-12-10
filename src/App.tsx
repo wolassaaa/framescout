@@ -137,7 +137,8 @@ export function App() {
   /** Culling by burst: the photo it opened on, and the previews it asks for. */
   const [review, setReview] = useState<{ startAt: string | null; sweep?: boolean } | null>(null);
   const [reviewWanted, setReviewWanted] = useState<string[]>([]);
-  const [subjectProgress, setSubjectProgress] = useState<SubjectProgress | null>(null);
+  // By shoot: a card's shoot can be looked at while another shoot is open.
+  const [subjectProgress, setSubjectProgress] = useState<Record<string, SubjectProgress>>({});
   const [showInfo, setShowInfo] = useState(false);
   const [showKeys, setShowKeys] = useState(true);
   const [cellSize, setCellSize] = useState(240);
@@ -442,7 +443,7 @@ export function App() {
         pending.current.subjects.push([event.photoId, event.subject]);
         schedule();
       }),
-      api.onSubjectProgress(setSubjectProgress)
+      api.onSubjectProgress((progress) => setSubjectProgress((all) => ({ ...all, [progress.shootId]: progress })))
     ];
     if (inDesktopApp) {
       subscriptions.push(
@@ -819,16 +820,17 @@ export function App() {
     if (progress && progress.shootId === shootId && progress.done < progress.total)
       return { label: t.cacheProgress(progress.done, progress.total), value: progress.done / Math.max(1, progress.total) };
     // The detector runs beside the cache job; its progress shows once the cache is done.
-    if (subjectProgress && subjectProgress.shootId === shootId && subjectProgress.done < subjectProgress.total)
+    const looking = shootId ? subjectProgress[shootId] : undefined;
+    if (looking && looking.done < looking.total)
       return {
-        label: t.subject.progress(subjectProgress.done, subjectProgress.total),
-        value: subjectProgress.done / Math.max(1, subjectProgress.total)
+        label: t.subject.progress(looking.done, looking.total),
+        value: looking.done / Math.max(1, looking.total)
       };
     return null;
   }, [progress, subjectProgress, current?.shoot.id]);
 
   // A detector that could not start is said once; bursts fall back to sharpness.
-  const subjectError = subjectProgress?.shootId === current?.shoot.id ? subjectProgress?.error : null;
+  const subjectError = current ? subjectProgress[current.shoot.id]?.error : null;
   useEffect(() => {
     if (subjectError) setError(t.subject.failed(subjectError));
   }, [subjectError]);
