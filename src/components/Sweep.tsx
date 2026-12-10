@@ -53,7 +53,12 @@ export function Sweep({ photos, active, previews, isReady, onWant, onCommit, onU
     () => plan.entries.flatMap((entry) => entry.kept.map((photo, index) => ({ photo, entry, lead: index === 0 }))),
     [plan.entries]
   );
-  const at = Math.max(0, tiles.findIndex((tile) => tile.photo.id === focusId));
+  // A focused frame that leaves the sheet (an undo marked its burst) hands
+  // the focus to the frame now in its place, not back to the first.
+  const lastAt = useRef(0);
+  const found = tiles.findIndex((tile) => tile.photo.id === focusId);
+  const at = found >= 0 ? found : Math.min(lastAt.current, Math.max(0, tiles.length - 1));
+  lastAt.current = at;
   const shown = tiles[at];
 
   // Measured whenever the sheet is on screen again, after an enlarged frame

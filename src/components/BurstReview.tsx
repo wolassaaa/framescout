@@ -130,7 +130,7 @@ export function BurstReview({
         break;
       case "confirm":
         // Counted before the marks land: only a burst nothing was marked in counts.
-        recordReview(burst, order, keep, manual);
+        recordReview(burst, review, order, keep, manual);
         onCommit(confirmBurst(order, keep, manual));
         if (!go(at + 1)) onNotice(t.review.last);
         break;

@@ -1,5 +1,5 @@
 import type { Photo } from "../api";
-import { burstsOf, confirmBurst, defaultKeep, opened, outcome, type Manual } from "./burstReview";
+import { burstsOf, confirmBurst, defaultKeep, opened, outcome, type Manual, type Opened } from "./burstReview";
 import type { MarkChange } from "./marks";
 
 /**
@@ -193,25 +193,29 @@ export function reviewed(storage: Pick<Storage, "getItem"> | undefined = globalT
 
 /**
  * Counts a burst confirmed in the review towards the calibration: whether
- * it was confirmed as proposed, that is the frames the review opened it
- * keeping are the ones kept and no others. Only a clear burst nothing was
- * marked in before counts, so a second look at a burst already decided (or
- * confirmed with the others) does not; confirming it again after an undo
- * replaces what was counted.
+ * it was confirmed as proposed, that is the frames the review preselected
+ * when it opened the burst (`shown`) are the ones kept and no others. Only
+ * a clear burst counts, and only one the detector had scored when it was
+ * opened: a burst ranked by sharpness proposed something else. A burst
+ * with marks counts only if it was counted before: a second look that
+ * corrects it replaces what was counted, while a burst confirmed with the
+ * others on the sheet, never looked at alone, stays out.
  */
 export function recordReview(
   burst: Photo[],
+  shown: Pick<Opened, "order" | "scored">,
   order: Photo[],
   keep: number,
   manual: Map<string, Manual>,
   storage: Pick<Storage, "getItem" | "setItem"> | undefined = globalThis.localStorage
 ) {
-  if (burst.some((photo) => photo.flag !== 0) || !triage(burst, false).clear) return;
-  const asOpened = opened(burst);
-  const proposed = new Set(asOpened.order.slice(0, asOpened.keep));
-  const same = order.every((photo, rank) => (outcome(photo.id, rank, keep, manual) === "keep") === proposed.has(photo.id));
+  if (burst.length === 0 || !shown.scored || !triage(burst, false).clear) return;
   const signature = `${burst[0].id}:${burst.length}`;
-  const items = readReviewed(storage).filter(([item]) => item !== signature);
+  const earlier = readReviewed(storage);
+  if (burst.some((photo) => photo.flag !== 0) && !earlier.some(([item]) => item === signature)) return;
+  const proposed = new Set(shown.order.slice(0, defaultKeep(burst.length)));
+  const same = order.every((photo, rank) => (outcome(photo.id, rank, keep, manual) === "keep") === proposed.has(photo.id));
+  const items = earlier.filter(([item]) => item !== signature);
   items.push([signature, same ? 1 : 0]);
   try {
     storage?.setItem(REVIEWED_KEY, JSON.stringify(items.slice(-REVIEWED_KEPT)));

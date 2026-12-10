@@ -92,7 +92,7 @@ const memory = () => {
 const confirmAsOpened = (frames: Photo[], storage: ReturnType<typeof memory>, keep?: number) => {
   const asOpened = opened(frames);
   const byId = new Map(frames.map((frame) => [frame.id, frame]));
-  recordReview(frames, asOpened.order.map((id) => byId.get(id)!), keep ?? asOpened.keep, new Map(), storage);
+  recordReview(frames, asOpened, asOpened.order.map((id) => byId.get(id)!), keep ?? asOpened.keep, new Map(), storage);
 };
 
 describe("how often the proposal is confirmed as it stands", () => {
@@ -106,6 +106,7 @@ describe("how often the proposal is confirmed as it stands", () => {
     const byId = new Map(flipped.map((frame) => [frame.id, frame]));
     recordReview(
       flipped,
+      asOpened,
       asOpened.order.map((id) => byId.get(id)!),
       1,
       new Map([
@@ -125,6 +126,33 @@ describe("how often the proposal is confirmed as it stands", () => {
     seen[1].flag = 1;
     confirmAsOpened(seen, storage);
     expect(reviewed(storage)).toEqual({ decided: 0, unchanged: 0 });
+  });
+
+  it("judges against what the review showed when it opened the burst, and leaves out one it opened unscored", () => {
+    const storage = memory();
+    const frames = burst([90, 99]);
+    // Opened ranked by sharpness, the 90 first; the scores came in after.
+    const shown = { order: [frames[0].id, frames[1].id], scored: true };
+    recordReview(frames, shown, [frames[0], frames[1]], 1, new Map(), storage);
+    expect(reviewed(storage)).toEqual({ decided: 1, unchanged: 1 });
+    const unscored = burst([90, 99], 1);
+    recordReview(unscored, { order: [unscored[0].id, unscored[1].id], scored: false }, unscored, 1, new Map(), storage);
+    expect(reviewed(storage)).toEqual({ decided: 1, unchanged: 1 });
+  });
+
+  it("lets a second look correct what was counted, but does not count a burst first confirmed on the sheet", () => {
+    const storage = memory();
+    const frames = burst([90, 99]);
+    confirmAsOpened(frames, storage);
+    frames[0].flag = -1;
+    frames[1].flag = 1;
+    confirmAsOpened(frames, storage, 2);
+    expect(reviewed(storage)).toEqual({ decided: 1, unchanged: 0 });
+    const swept = burst([90, 99], 1);
+    swept[0].flag = -1;
+    swept[1].flag = 1;
+    confirmAsOpened(swept, storage, 2);
+    expect(reviewed(storage)).toEqual({ decided: 1, unchanged: 0 });
   });
 
   it("counts a burst once: confirming it again after an undo replaces what was counted", () => {
