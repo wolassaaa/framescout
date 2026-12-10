@@ -25,6 +25,8 @@ npm run check
 cargo run --release -p framescout-core --example bench_import -- "D:\Photos\某次拍摄" 200
 ```
 
+缩略图和预览用 Windows 自带的 JPEG 编码器写（2560 预览每张 16 ms，之前 94 ms；画质持平，文件大约 10%）。加 `FRAMESCOUT_ENCODER=image` 可以和之前的编码器对比。
+
 翻图速度（单张视图里从按下方向键到新照片上屏）不开窗口也能测，需要先生成 `.demo/` 演示数据（见文末）：
 
 ```bash

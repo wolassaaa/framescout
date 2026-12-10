@@ -1,6 +1,8 @@
 //! Read-only speed check against a real folder:
 //! `cargo run --release -p framescout-core --example bench_import -- <photo folder> [sample]`
 //! The library and cache go to a temporary directory that is deleted afterwards.
+//! `FRAMESCOUT_JPEG` and `FRAMESCOUT_ENCODER` pick the decoder and encoder
+//! to compare (see below).
 
 use std::time::{Instant, SystemTime};
 
@@ -30,6 +32,12 @@ fn main() -> anyhow::Result<()> {
             );
         }
         _ => {}
+    }
+    // `FRAMESCOUT_ENCODER=image` compares against the encoder used before
+    // Windows' own.
+    if std::env::var("FRAMESCOUT_ENCODER").as_deref() == Ok("image") {
+        framescout_core::derive::SYSTEM_ENCODER.store(false, std::sync::atomic::Ordering::Relaxed);
+        println!("encoder: image");
     }
     let mut args = std::env::args().skip(1);
     let folder = args.next().expect("usage: bench_import <folder> [sample]");
