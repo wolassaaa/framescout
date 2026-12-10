@@ -1041,6 +1041,61 @@ input:focus-visible {
   vertical-align: middle;
 }
 
+/* Clear bursts on one sheet */
+.sweep-sheet {
+  min-height: 0;
+  padding: 14px 20px 24px;
+  overflow-y: auto;
+}
+
+.sweep-hint {
+  margin: 0 0 12px;
+  font-size: 12px;
+}
+
+.sweep-grid {
+  display: grid;
+}
+
+.sweep-tile {
+  position: relative;
+  padding: 0;
+  border: 1px solid var(--rule);
+  border-radius: 3px;
+  background: var(--carbon-2);
+  overflow: hidden;
+}
+
+.sweep-tile img {
+  display: block;
+  width: 100%;
+  aspect-ratio: 3 / 2;
+  object-fit: cover;
+}
+
+/* The first kept frame of each burst starts a new group. */
+.sweep-tile.is-lead {
+  border-left: 3px solid var(--safe);
+}
+
+.sweep-tile.is-held img {
+  opacity: 0.35;
+}
+
+.sweep-tile.is-held .review-way {
+  color: var(--carbon-0);
+  background: var(--caution);
+}
+
+.sweep-tile.is-focus {
+  outline: 2px solid var(--pencil);
+  outline-offset: 1px;
+}
+
+.review-doubt {
+  color: var(--caution);
+}
+
 /* Key legend */
 .keys {
   display: flex;

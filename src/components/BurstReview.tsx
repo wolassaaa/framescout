@@ -13,6 +13,7 @@ import {
 } from "../lib/burstReview";
 import type { MarkChange } from "../lib/marks";
 import { costliest } from "../lib/subject";
+import { GOOD_SCORE, triage } from "../lib/triage";
 import { t } from "../strings";
 import { Picture, type PictureMode } from "./Picture";
 
@@ -33,6 +34,8 @@ interface BurstReviewProps {
   onNotice: (message: string) => void;
   /** Back to the sheet, on this photo. */
   onClose: (photoId: string | null) => void;
+  /** To the clear bursts on one sheet. */
+  onSweep: () => void;
 }
 
 /**
@@ -41,7 +44,19 @@ interface BurstReviewProps {
  * and the ones kept by hand stay, the rest are rejected) and moves on. The
  * ranking only proposes: P and X decide a frame by hand, and that stands.
  */
-export function BurstReview({ photos, startAt, active, previews, isReady, onWant, onCommit, onUndo, onNotice, onClose }: BurstReviewProps) {
+export function BurstReview({
+  photos,
+  startAt,
+  active,
+  previews,
+  isReady,
+  onWant,
+  onCommit,
+  onUndo,
+  onNotice,
+  onClose,
+  onSweep
+}: BurstReviewProps) {
   const bursts = useMemo(() => burstsOf(photos), [photos]);
   const [index, setIndex] = useState(() => {
     const all = burstsOf(photos);
@@ -154,6 +169,9 @@ export function BurstReview({ photos, startAt, active, previews, isReady, onWant
         if (mode === "full") setMode("subject");
         else onClose(shown?.id ?? null);
         break;
+      case "sweep":
+        onSweep();
+        break;
     }
     event.preventDefault();
   };
@@ -179,6 +197,9 @@ export function BurstReview({ photos, startAt, active, previews, isReady, onWant
     );
   }
   const reasons = shown.subject ? costliest(shown.subject) : [];
+  // Judged as if nothing were marked, so the reason stays while the burst is reviewed.
+  const judged = triage(burst, false);
+  const doubt = judged.clear ? null : judged.why === "weak" ? t.review.doubt.weak(GOOD_SCORE) : t.review.doubt[judged.why];
 
   return (
     <section className="review" aria-label={t.review.title}>
@@ -187,6 +208,7 @@ export function BurstReview({ photos, startAt, active, previews, isReady, onWant
         <span className="faint">{t.review.decided(bursts.filter(decided).length)}</span>
         <span className="review-keeping">{order.length > 1 ? t.review.keeping(order.length, kept) : t.review.single(kept > 0)}</span>
         <span className="faint">{scored ? t.review.by.subject : t.review.by.sharpness}</span>
+        {burst.length > 1 && <span className={doubt ? "review-doubt" : "faint"}>{doubt ?? t.review.clear}</span>}
       </header>
       <div className="review-body">
         <div className="review-stage">
@@ -249,6 +271,7 @@ export function BurstReview({ photos, startAt, active, previews, isReady, onWant
         <ReviewKey caps={["Tab"]} label={t.review.keys.skip} />
         <ReviewKey caps={["Z"]} label={t.review.keys.full} />
         <ReviewKey caps={[t.review.keys.space]} label={t.review.keys.whole} />
+        <ReviewKey caps={["A"]} label={t.review.keys.sweep} />
         <ReviewKey caps={["Ctrl", "Z"]} label={t.keys.undo} />
         <ReviewKey caps={["Esc"]} label={t.review.keys.back} />
       </footer>

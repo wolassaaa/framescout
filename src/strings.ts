@@ -304,7 +304,43 @@ export const t = {
       full: "原图 1:1",
       whole: "全幅 / 主体",
       space: "空格",
-      back: "回印样"
+      back: "回印样",
+      sweep: "明确的组一起看"
+    },
+    doubt: {
+      unscored: "拿不准：检测模型还没看完这组",
+      noSubject: "拿不准：最好的一张里没找到车或人",
+      weak: (score: number) => `拿不准：要留的有一张低于 ${score} 分`,
+      mixed: "拿不准：要留的几张主体不一样",
+      otherSubject: "拿不准：要淘汰的里面有另一个主体的好照片",
+      touched: "这组里有手动定过的照片"
+    },
+    clear: "明确：要留的几张都是好照片"
+  },
+  sweep: {
+    title: "明确的组一起看",
+    summary: (bursts: number, kept: number, rejected: number, bytes: string) =>
+      `${bursts.toLocaleString()} 组明确：留 ${kept.toLocaleString()} 张，淘汰 ${rejected.toLocaleString()} 张（JPEG ${bytes}，RAW 另算）`,
+    held: (count: number) => `你挑出 ${count.toLocaleString()} 组留到逐组看`,
+    hint: "这里只显示每组要留的照片。看到不该留的，按 X 把那一组挑出来逐组看；其余按 Enter 一起确认。",
+    locked: (need: number, done: number, unchanged: number) =>
+      `先在按组筛里逐组确认 ${need.toLocaleString()} 组明确的组，看预选靠不靠得住。现在确认了 ${done.toLocaleString()} 组，其中 ${unchanged.toLocaleString()} 组没改动。`,
+    lockedRate: (rate: number) => `没改动的要占八成以上才放开，现在是 ${Math.round(rate * 100)}%。`,
+    lockedBack: "按 Esc 回去继续逐组看。",
+    nothing: "没有还没定的明确组了。剩下的组按 Esc 回去逐组看。",
+    none: "这个拍摄里没有明确的组：每组都有要留的照片低于门槛，或者检测模型还没看完。按 Esc 回去逐组看。",
+    done: (bursts: number) => `已确认 ${bursts.toLocaleString()} 组明确的组。Ctrl+Z 一次全部撤回。`,
+    groupOf: (kept: number, size: number) => `留 ${kept}/${size}`,
+    heldTag: "逐组看",
+    calibrated: (decided: number, unchanged: number) =>
+      `预选校准过：逐组确认的 ${decided.toLocaleString()} 组里 ${unchanged.toLocaleString()} 组没改动`,
+    allHeld: "明确的组都被挑出来了，没有可以一起确认的。按 Esc 回去逐组看。",
+    keys: {
+      confirm: "全部确认",
+      hold: "这组挑出来",
+      move: "移动",
+      enlarge: "放大",
+      back: "回按组筛"
     }
   },
   subject: {

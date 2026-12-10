@@ -16,6 +16,7 @@ import {
   type SubjectProgress
 } from "./api";
 import { BurstReview } from "./components/BurstReview";
+import { Sweep } from "./components/Sweep";
 import { CardImport } from "./components/CardImport";
 import { Compare, compareWindow } from "./components/Compare";
 import { CopyBar, CopyResult } from "./components/CopyStatus";
@@ -134,7 +135,7 @@ export function App() {
   const [zoomed, setZoomed] = useState(false);
   const [showSubject, setShowSubject] = useState(false);
   /** Culling by burst: the photo it opened on, and the previews it asks for. */
-  const [review, setReview] = useState<{ startAt: string | null } | null>(null);
+  const [review, setReview] = useState<{ startAt: string | null; sweep?: boolean } | null>(null);
   const [reviewWanted, setReviewWanted] = useState<string[]>([]);
   const [subjectProgress, setSubjectProgress] = useState<SubjectProgress | null>(null);
   const [showInfo, setShowInfo] = useState(false);
@@ -960,6 +961,18 @@ export function App() {
                 <h1>{t.emptyShootTitle}</h1>
                 <p>{t.emptyShootBody}</p>
               </div>
+            ) : review?.sweep ? (
+              <Sweep
+                photos={photos}
+                active={!finishing && !cardOffer}
+                previews={previews}
+                isReady={isReady}
+                onWant={setReviewWanted}
+                onCommit={commit}
+                onUndo={() => step("undo")}
+                onNotice={flash}
+                onClose={() => setReview({ startAt: null })}
+              />
             ) : review ? (
               <BurstReview
                 photos={photos}
@@ -977,6 +990,7 @@ export function App() {
                   if (photoId) setCursorId(photoId);
                   setView("grid");
                 }}
+                onSweep={() => setReview({ startAt: null, sweep: true })}
               />
             ) : compare ? (
               <Compare

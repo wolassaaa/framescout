@@ -121,7 +121,8 @@ export type ReviewAction =
   | "full"
   | "whole"
   | "escape"
-  | "undo";
+  | "undo"
+  | "sweep";
 
 interface Pressed {
   key: string;
@@ -145,6 +146,7 @@ const REVIEW_KEYS: Record<string, ReviewAction> = {
   u: "auto",
   z: "full",
   " ": "whole",
+  a: "sweep",
   escape: "escape"
 };
 
