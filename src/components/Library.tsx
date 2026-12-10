@@ -29,7 +29,7 @@ export function Library({ shoots, cards, importing, copying, onImport, onImportC
             {t.importCard}
           </button>
           <button className="pencil-button" onClick={onImport} disabled={importing || inDemo}>
-            <span aria-hidden className="plus">＋</span>
+            <span aria-hidden className="plus">{t.plus}</span>
             {importing ? t.importing : t.importFolder}
           </button>
         </div>

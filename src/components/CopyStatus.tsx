@@ -55,7 +55,7 @@ export function CopyResult({ done, onDismiss }: { done: ImportDone; onDismiss: (
           )}
           <p className="faint">{t.card.cardUntouched}</p>
           <p className="faint mono copy-manifest" title={report.manifest}>
-            {t.card.manifest}：{report.manifest}
+            {t.labelled(t.card.manifest, report.manifest)}
           </p>
         </>
       )}

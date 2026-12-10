@@ -10,7 +10,9 @@
     "tauri": "tauri",
     "app": "tauri dev --features detector",
     "test": "vitest run",
-    "check": "tsc --noEmit && vitest run && cargo test --workspace",
+    "rules": "node scripts/repo-rules.ts",
+    "check": "node scripts/repo-rules.ts && tsc --noEmit && vitest run && cargo test --workspace",
+    "verify": "npm run check && cargo clippy --workspace --all-targets -- -D warnings && cargo fmt --all -- --check",
     "measure:flips": "node scripts/measure-flips.mjs"
   },
   "dependencies": {

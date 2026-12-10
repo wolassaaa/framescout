@@ -750,6 +750,7 @@ impl Library {
             );
             let Err(error) = written else {
                 if let Some(note) = &note {
+                    // deletes-own: FrameScout's own note that a sidecar write was in progress.
                     let _ = fs::remove_file(note);
                 }
                 if change.before.is_some() {
@@ -768,6 +769,7 @@ impl Library {
                 .is_none_or(|before| fs::read(&change.path).is_ok_and(|now| &now == before));
             if as_before {
                 if let Some(note) = &note {
+                    // deletes-own: FrameScout's own note that a sidecar write was in progress.
                     let _ = fs::remove_file(note);
                 }
                 report
@@ -1298,6 +1300,7 @@ impl Library {
             match taken_back {
                 Ok(()) => {
                     if let Some(note) = &note {
+                        // deletes-own: FrameScout's own note that a sidecar write was in progress.
                         let _ = fs::remove_file(note);
                     }
                     report.sidecars_reverted += 1;

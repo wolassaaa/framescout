@@ -163,6 +163,7 @@ fn write_jpeg(image: &DynamicImage, destination: &Path, quality: u8) -> Result<(
             .context("encode derived jpeg")?;
     }
     if let Err(error) = fs::rename(&temporary, destination) {
+        // deletes-own: the cache's own temporary file, which lost the race to a finished one.
         let _ = fs::remove_file(&temporary);
         // The other writer got there first, or its file is being shown.
         if !destination.exists() {

@@ -248,7 +248,7 @@ export function BurstReview({ photos, startAt, active, previews, isReady, onWant
         <span className="key-rule" aria-hidden />
         <ReviewKey caps={["Tab"]} label={t.review.keys.skip} />
         <ReviewKey caps={["Z"]} label={t.review.keys.full} />
-        <ReviewKey caps={["空格"]} label={t.review.keys.whole} />
+        <ReviewKey caps={[t.review.keys.space]} label={t.review.keys.whole} />
         <ReviewKey caps={["Ctrl", "Z"]} label={t.keys.undo} />
         <ReviewKey caps={["Esc"]} label={t.review.keys.back} />
       </footer>

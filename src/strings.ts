@@ -22,6 +22,15 @@ export const t = {
   emptyShootTitle: "这个文件夹里没有 JPEG",
   emptyShootBody: "FrameScout 用相机同时拍出的 JPEG 来显示和筛选，RAW 会自动跟着 JPEG 配对。",
   demoBadge: "演示数据",
+  demo: {
+    noCards: "演示模式不能从存储卡导入，请在桌面程序中使用。",
+    noImport: "演示模式不能导入，请在桌面程序中使用。",
+    model: "演示"
+  },
+  thumbSize: "缩略图大小",
+  plus: "＋",
+  labelled: (label: string, value: string) => `${label}：${value}`,
+  listJoin: "；",
   notInDesktop: "请在 FrameScout 桌面程序中打开（npm run app）。",
   inspector: {
     title: "照片信息",
@@ -294,6 +303,7 @@ export const t = {
       skip: "先不定，下一组",
       full: "原图 1:1",
       whole: "全幅 / 主体",
+      space: "空格",
       back: "回印样"
     }
   },

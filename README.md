@@ -2,7 +2,7 @@
 
 本地优先的照片筛选工具，面向 RAW+JPEG 同拍的摄影师（尤其是赛车、体育这类大量连拍）。插卡或选文件夹 → 快速浏览相机 JPEG → 筛掉废片、挑出最好的、打标签 → 交给 Lightroom。全程不解码 RAW，原图只读。
 
-v2 正在按 [重建计划](docs/plans/2026-11-rebuild-plan.md) 分步开发，进度见 [STATUS](docs/STATUS.md)。v1 代码保留在 git 标签 `legacy-v1`。
+开发进度见 git 提交记录；以前的计划、进度记录和 v1 规格在 git 历史里（`git show fca7a1d:docs/STATUS.md`）。v1 代码保留在 git 标签 `legacy-v1`。
 
 ## 运行
 

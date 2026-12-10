@@ -13,7 +13,7 @@
       "classes": "COCO-80",
       "quantization": "FP32",
       "benchmarkDate": "2026-07-13",
-      "benchmarkReport": "docs/model-candidate-survey.md#first-local-baseline",
+      "benchmarkReport": "git fca7a1d:docs/legacy/model-candidate-survey.md#first-local-baseline",
       "requiredAttribution": "YOLOX authors and Apache-2.0 notice"
     },
     {
@@ -28,7 +28,7 @@
       "classes": "COCO-80",
       "quantization": "FP32",
       "benchmarkDate": "2026-07-13",
-      "benchmarkReport": "docs/model-candidate-survey.md#first-local-baseline",
+      "benchmarkReport": "git fca7a1d:docs/legacy/model-candidate-survey.md#first-local-baseline",
       "requiredAttribution": "YOLOX authors and Apache-2.0 notice"
     },
     {
@@ -43,7 +43,7 @@
       "classes": "open vocabulary; queries fixed in crates/core/src/analyze/owl.rs",
       "quantization": "FP32",
       "benchmarkDate": "2026-12-06",
-      "benchmarkReport": "docs/STATUS.md (Step 5, research: subject detector and scorecard)",
+      "benchmarkReport": "git fca7a1d:docs/STATUS.md (Step 5, research: subject detector and scorecard)",
       "requiredAttribution": "Google OWLv2 (Minderer et al., Scaling Open-Vocabulary Object Detection) and Apache-2.0 notice"
     },
     {
@@ -58,7 +58,7 @@
       "classes": "image embeddings; judged against caption pairs in crates/core/src/analyze/clip.rs",
       "quantization": "FP32",
       "benchmarkDate": "2026-12-06",
-      "benchmarkReport": "docs/STATUS.md (Step 5, research: subject detector and scorecard)",
+      "benchmarkReport": "git fca7a1d:docs/STATUS.md (Step 5, research: subject detector and scorecard)",
       "requiredAttribution": "OpenAI CLIP (Radford et al., Learning Transferable Visual Models From Natural Language Supervision) and MIT notice"
     },
     {
@@ -73,7 +73,7 @@
       "classes": "caption embeddings, computed once at load",
       "quantization": "FP32",
       "benchmarkDate": "2026-12-06",
-      "benchmarkReport": "docs/STATUS.md (Step 5, research: subject detector and scorecard)",
+      "benchmarkReport": "git fca7a1d:docs/STATUS.md (Step 5, research: subject detector and scorecard)",
       "requiredAttribution": "OpenAI CLIP (Radford et al., Learning Transferable Visual Models From Natural Language Supervision) and MIT notice"
     }
   ]

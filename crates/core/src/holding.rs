@@ -140,6 +140,7 @@ fn move_in(file: &Path, wanted: &Path) -> io::Result<PathBuf> {
 fn clear_empty_folders(file: &Path) {
     let mut folder = file.parent();
     while let Some(current) = folder {
+        // deletes-own: an empty folder inside the holding folder; `remove_dir` refuses one with anything in it.
         if !in_holding(current) || fs::remove_dir(current).is_err() {
             break;
         }

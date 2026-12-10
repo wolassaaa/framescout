@@ -1,5 +1,6 @@
-# Every push and pull request runs the checks AGENTS.md requires before a
-# step is reported done. The installer is built after the checks pass; a tag
+# Every push and pull request runs the checks of `npm run verify` (project
+# rules, TypeScript, Vitest, cargo test, clippy, rustfmt) and a build. The
+# installer is built after the checks pass; a tag
 # such as v2.0.0-beta.1 also attaches it to a draft GitHub release, which is
 # published by hand.
 name: CI

@@ -897,7 +897,7 @@ export function App() {
                   step={20}
                   value={cellSize}
                   onChange={(event) => setCellSize(Number(event.target.value))}
-                  aria-label="缩略图大小"
+                  aria-label={t.thumbSize}
                 />
               )}
               <div className="switch" role="tablist">

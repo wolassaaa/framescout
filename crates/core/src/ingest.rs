@@ -596,6 +596,7 @@ fn copy_verified(from: &Path, to: &Path) -> std::result::Result<blake3::Hash, St
         let modified = source.metadata().and_then(|metadata| metadata.modified());
         // A temporary copy left by an earlier run that stopped is FrameScout's own.
         if part.exists() {
+            // deletes-own: a `.part` copy an earlier run left in the destination.
             fs::remove_file(&part).map_err(io_reason)?;
         }
         let mut out = OpenOptions::new()
@@ -627,6 +628,7 @@ fn copy_verified(from: &Path, to: &Path) -> std::result::Result<blake3::Hash, St
         Ok(read)
     })();
     if result.is_err() {
+        // deletes-own: the failed `.part` copy; the card's file is untouched.
         let _ = fs::remove_file(&part);
     }
     result
@@ -710,6 +712,7 @@ pub(crate) fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
 #[cfg(not(windows))]
 pub(crate) fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
     fs::hard_link(from, to)?;
+    // deletes-own: the old name of a file just hard-linked to its new one (a move).
     fs::remove_file(from)
 }
 

@@ -3,6 +3,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { assignBursts } from "./lib/bursts";
 import { demoPlan } from "./lib/finish";
 import { demoSubject } from "./lib/subject";
+import { t } from "./strings";
 
 export interface Shoot {
   id: string;
@@ -387,7 +388,7 @@ const desktopBackend: Backend = {
 };
 
 const noCards = async () => {
-  throw new Error("演示模式不能从存储卡导入，请在桌面程序中使用。");
+  throw new Error(t.demo.noCards);
 };
 
 interface DemoManifest {
@@ -432,13 +433,13 @@ const demoRuns = new Map<string, { shootId: string; before: Photo[]; summary: Fi
 const demoBackend: Backend = {
   listShoots: async () => (await demoManifest()).shoots,
   importFolder: async () => {
-    throw new Error("演示模式不能导入，请在桌面程序中使用。");
+    throw new Error(t.demo.noImport);
   },
   openShoot: async (shootId) => {
     const data = await demoManifest();
     const shoot = data.shoots.find((item) => item.id === shootId);
     if (!shoot) throw new Error(`unknown shoot ${shootId}`);
-    return { shoot, photos: (data.photos[shootId] ?? []).map((photo) => ({ ...photo })), subjectModel: "演示" };
+    return { shoot, photos: (data.photos[shootId] ?? []).map((photo) => ({ ...photo })), subjectModel: t.demo.model };
   },
   ensurePreview: async (photoId) => {
     const photo = Object.values((await demoManifest()).photos)

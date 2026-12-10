@@ -34,7 +34,7 @@ const PADDING = 28;
 function QualityBadge({ photo, sharpest }: { photo: Photo; sharpest: boolean }) {
   const score = photo.score;
   if (!score) return null;
-  const reasons = score.reasons.map((reason) => t.quality.reasons[reason]).join("；");
+  const reasons = score.reasons.map((reason) => t.quality.reasons[reason]).join(t.listJoin);
   const title = `${t.quality.sharpness} ${Math.round(score.sharpness)}${reasons ? ` · ${reasons}` : ""}`;
   if (suggestionStands(photo) && score.verdict !== "keep")
     return (
