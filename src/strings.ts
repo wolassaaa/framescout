@@ -345,7 +345,7 @@ export const t = {
   },
   subject: {
     title: "主体评分",
-    pending: "检测模型还没看到这张。预览都准备好之后，它会在后台一张张看。",
+    pending: "检测模型还没看到这张。打开拍摄后它就在后台一张张看，不用等。",
     none: "这台电脑上没有检测模型，连拍按清晰度排序。",
     category: { car: "车", people: "人", crowd: "人群", scene: "场景" } as Record<string, string>,
     score: (score: number) => `${score} 分`,

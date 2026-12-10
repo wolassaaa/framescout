@@ -818,7 +818,7 @@ export function App() {
     const shootId = current?.shoot.id;
     if (progress && progress.shootId === shootId && progress.done < progress.total)
       return { label: t.cacheProgress(progress.done, progress.total), value: progress.done / Math.max(1, progress.total) };
-    // With the previews made, the detector works through the shoot.
+    // The detector runs beside the cache job; its progress shows once the cache is done.
     if (subjectProgress && subjectProgress.shootId === shootId && subjectProgress.done < subjectProgress.total)
       return {
         label: t.subject.progress(subjectProgress.done, subjectProgress.total),
