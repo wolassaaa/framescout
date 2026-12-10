@@ -13,6 +13,12 @@ npm install
 npm run app
 ```
 
+缩略图和预览默认放在 `%LOCALAPPDATA%\com.framescout.app\cache`。系统盘紧张时可以放到别的盘（缺了会重新生成，不影响照片和标记）：
+
+```powershell
+$env:FRAMESCOUT_CACHE = 'D:\FrameScoutCache'; npm run app
+```
+
 ## 检查
 
 ```bash

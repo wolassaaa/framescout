@@ -1018,7 +1018,13 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let data_dir = app.path().app_local_data_dir()?;
-            let library = Library::open(&data_dir)?;
+            // The thumbnails and previews may go to another drive with room:
+            // FRAMESCOUT_CACHE names the folder. They are made again when missing.
+            let cache_dir = std::env::var_os("FRAMESCOUT_CACHE")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| data_dir.join("cache"));
+            let library = Library::open_with_cache(&data_dir, &cache_dir)?;
+            let _ = app.asset_protocol_scope().allow_directory(&cache_dir, true);
             // Leave one core for the UI and the preview requests.
             let threads = std::thread::available_parallelism()
                 .map_or(2, |n| n.get().saturating_sub(1).max(1));

@@ -264,6 +264,13 @@ pub struct Library {
 
 impl Library {
     pub fn open(data_dir: &Path) -> Result<Self> {
+        Self::open_with_cache(data_dir, &data_dir.join("cache"))
+    }
+
+    /// Like [`Library::open`], with the thumbnails and previews in
+    /// `cache_dir`. They are made again from the photos whenever missing, so
+    /// the cache can sit on whichever drive has room.
+    pub fn open_with_cache(data_dir: &Path, cache_dir: &Path) -> Result<Self> {
         fs::create_dir_all(data_dir).with_context(|| format!("create {}", data_dir.display()))?;
         let mut connection =
             Connection::open(data_dir.join("library.sqlite")).context("open library database")?;
@@ -279,7 +286,7 @@ impl Library {
             db: Mutex::new(connection),
             reader: Mutex::new(reader),
             data_dir: data_dir.to_path_buf(),
-            cache_dir: data_dir.join("cache"),
+            cache_dir: cache_dir.to_path_buf(),
         };
         // Moves a run wrote down and never recorded, because the app died.
         // Failing here must not keep the library shut: it is tried again
@@ -1062,6 +1069,26 @@ mod tests {
         assert!(regenerated.preview.is_some_and(|p| p.exists()));
         assert_eq!(regenerated.score, sharp.score);
         assert_eq!(before, fingerprint(photos_dir.path()));
+    }
+
+    #[test]
+    fn the_cache_can_sit_apart_from_the_library() {
+        let photos_dir = tempfile::tempdir().unwrap();
+        let data_dir = tempfile::tempdir().unwrap();
+        let cache_dir = tempfile::tempdir().unwrap();
+        RgbImage::from_pixel(64, 48, Rgb([90, 120, 150]))
+            .save(photos_dir.path().join("a.jpg"))
+            .unwrap();
+        let library = Library::open_with_cache(data_dir.path(), cache_dir.path()).unwrap();
+        let shoot = library.import_folder(photos_dir.path()).unwrap();
+        let id = library.photos(&shoot.id).unwrap()[0].id.clone();
+        let made = library.prepare_with(&id, false).unwrap();
+        assert!(made.thumb.starts_with(cache_dir.path()) && made.thumb.exists());
+        assert!(!data_dir.path().join("cache").exists());
+        assert_eq!(
+            Path::new(&library.photos(&shoot.id).unwrap()[0].thumb_path),
+            made.thumb
+        );
     }
 
     #[test]
