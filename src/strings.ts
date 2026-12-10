@@ -324,7 +324,7 @@ export const t = {
     held: (count: number) => `你挑出 ${count.toLocaleString()} 组留到逐组看`,
     hint: "这里只显示每组要留的照片。看到不该留的，按 X 把那一组挑出来逐组看；其余按 Enter 一起确认。",
     locked: (need: number, done: number, unchanged: number) =>
-      `先在按组筛里逐组确认 ${need.toLocaleString()} 组明确的组，看预选靠不靠得住。现在确认了 ${done.toLocaleString()} 组，其中 ${unchanged.toLocaleString()} 组没改动。`,
+      `先在按组筛里逐组确认 ${need.toLocaleString()} 组明确的组（各个拍摄合起来算），看预选靠不靠得住。现在确认了 ${done.toLocaleString()} 组，其中 ${unchanged.toLocaleString()} 组没改动。`,
     lockedRate: (rate: number) => `没改动的要占八成以上才放开，现在是 ${Math.round(rate * 100)}%。`,
     lockedBack: "按 Esc 回去继续逐组看。",
     nothing: "没有还没定的明确组了。剩下的组按 Esc 回去逐组看。",
@@ -333,7 +333,7 @@ export const t = {
     groupOf: (kept: number, size: number) => `留 ${kept}/${size}`,
     heldTag: "逐组看",
     calibrated: (decided: number, unchanged: number) =>
-      `预选校准过：逐组确认的 ${decided.toLocaleString()} 组里 ${unchanged.toLocaleString()} 组没改动`,
+      `逐组确认的 ${decided.toLocaleString()} 组明确的组里 ${unchanged.toLocaleString()} 组没改动`,
     allHeld: "明确的组都被挑出来了，没有可以一起确认的。按 Esc 回去逐组看。",
     keys: {
       confirm: "全部确认",

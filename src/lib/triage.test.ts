@@ -1,17 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Photo, Subject } from "../api";
-import {
-  agreement,
-  calibration,
-  CALIBRATION_BURSTS,
-  clearBursts,
-  GOOD_SCORE,
-  storeCalibration,
-  storedCalibration,
-  sweep,
-  sweepAction,
-  triage
-} from "./triage";
+import { opened } from "./burstReview";
+import { calibration, CALIBRATION_BURSTS, clearBursts, GOOD_SCORE, recordReview, reviewed, sweep, sweepAction, triage } from "./triage";
 
 const subject = (score: number, category: Subject["category"] = "car"): Subject => ({ category, score, box: null, parts: [] });
 
@@ -93,37 +83,82 @@ describe("telling clear bursts from uncertain ones", () => {
   });
 });
 
+const memory = () => {
+  const items = new Map<string, string>();
+  return { getItem: (key: string) => items.get(key) ?? null, setItem: (key: string, value: string) => void items.set(key, value) };
+};
+
+/** Confirms a burst in the review as it opened, keeping `keep` (the proposal by default). */
+const confirmAsOpened = (frames: Photo[], storage: ReturnType<typeof memory>, keep?: number) => {
+  const asOpened = opened(frames);
+  const byId = new Map(frames.map((frame) => [frame.id, frame]));
+  recordReview(frames, asOpened.order.map((id) => byId.get(id)!), keep ?? asOpened.keep, new Map(), storage);
+};
+
 describe("how often the proposal is confirmed as it stands", () => {
-  it("counts the bursts whose every frame is decided, and those decided exactly as proposed", () => {
-    const asProposed = burst([90, 99], 0); // keeps the 99
-    asProposed[0].flag = -1;
-    asProposed[1].flag = 1;
-    const changed = burst([90, 99], 1);
-    changed[0].flag = 1;
-    changed[1].flag = 1;
-    const open = burst([90, 99], 2);
-    open[0].flag = 1;
-    expect(agreement([...asProposed, ...changed, ...open])).toEqual({ decided: 2, unchanged: 1 });
+  it("counts clear bursts confirmed one by one, and those confirmed exactly as proposed", () => {
+    const storage = memory();
+    expect(reviewed(storage)).toEqual({ decided: 0, unchanged: 0 });
+    confirmAsOpened(burst([90, 99], 0), storage);
+    confirmAsOpened(burst([90, 99], 1), storage, 2);
+    const flipped = burst([90, 99], 2);
+    const asOpened = opened(flipped);
+    const byId = new Map(flipped.map((frame) => [frame.id, frame]));
+    recordReview(
+      flipped,
+      asOpened.order.map((id) => byId.get(id)!),
+      1,
+      new Map([
+        [flipped[0].id, "keep" as const],
+        [flipped[1].id, "reject" as const]
+      ]),
+      storage
+    );
+    expect(reviewed(storage)).toEqual({ decided: 3, unchanged: 1 });
   });
 
-  it("counts only bursts that would be clear: those are the ones confirmed together", () => {
-    const weak = burst([40, 50]);
-    weak[0].flag = -1;
-    weak[1].flag = 1;
-    expect(agreement(weak)).toEqual({ decided: 0, unchanged: 0 });
+  it("counts only bursts that would be clear, seen for the first time", () => {
+    const storage = memory();
+    confirmAsOpened(burst([40, 50]), storage);
+    const seen = burst([90, 99]);
+    seen[0].flag = -1;
+    seen[1].flag = 1;
+    confirmAsOpened(seen, storage);
+    expect(reviewed(storage)).toEqual({ decided: 0, unchanged: 0 });
+  });
+
+  it("counts a burst once: confirming it again after an undo replaces what was counted", () => {
+    const storage = memory();
+    const frames = burst([90, 99]);
+    confirmAsOpened(frames, storage, 2);
+    confirmAsOpened(frames, storage);
+    expect(reviewed(storage)).toEqual({ decided: 1, unchanged: 1 });
+  });
+
+  it("follows the most recent three hundred", () => {
+    const storage = memory();
+    for (let index = 0; index < 320; index += 1) confirmAsOpened(burst([90, 99], index), storage, index < 20 ? 2 : undefined);
+    expect(reviewed(storage)).toEqual({ decided: 300, unchanged: 300 });
+  });
+
+  it("ignores what it cannot read", () => {
+    const storage = memory();
+    storage.setItem("framescout-sweep-reviewed", "{broken");
+    expect(reviewed(storage)).toEqual({ decided: 0, unchanged: 0 });
+    storage.setItem("framescout-sweep-reviewed", JSON.stringify([["a", 1], ["b", 7], 3]));
+    expect(reviewed(storage)).toEqual({ decided: 1, unchanged: 1 });
   });
 });
 
 describe("when the clear bursts may be confirmed together", () => {
-  it("waits for a hundred bursts reviewed one by one, or half the shoot when it has fewer than two hundred", () => {
+  it("waits for a hundred clear bursts reviewed one by one, across shoots", () => {
     expect(CALIBRATION_BURSTS).toBe(100);
-    expect(calibration({ decided: 99, unchanged: 99 }, 1000)).toEqual({ open: false, need: 100, rate: 1 });
-    expect(calibration({ decided: 100, unchanged: 80 }, 1000)).toEqual({ open: true, need: 100, rate: 0.8 });
-    expect(calibration({ decided: 30, unchanged: 30 }, 60)).toEqual({ open: true, need: 30, rate: 1 });
+    expect(calibration({ decided: 99, unchanged: 99 })).toEqual({ open: false, need: 100, rate: 1 });
+    expect(calibration({ decided: 100, unchanged: 80 })).toEqual({ open: true, need: 100, rate: 0.8 });
   });
 
   it("stays shut while fewer than four in five were confirmed unchanged", () => {
-    expect(calibration({ decided: 100, unchanged: 79 }, 1000).open).toBe(false);
+    expect(calibration({ decided: 100, unchanged: 79 }).open).toBe(false);
   });
 });
 
@@ -153,6 +188,15 @@ describe("confirming the clear bursts together", () => {
     expect(swept.held).toBe(1);
     // The burst held back still shows, so it can be let go again.
     expect(swept.entries.map((entry) => entry.held)).toEqual([false, true]);
+  });
+
+  it("confirms only the bursts that were on the sheet when it opened", () => {
+    const first = burst([99, 90], 0);
+    const later = burst([99, 90], 1);
+    const onSheet = new Set(sweep(first, new Set()).entries.map((entry) => entry.signature));
+    const swept = sweep([...first, ...later], new Set(), onSheet);
+    expect(swept.bursts).toBe(1);
+    expect(swept.changes.map((change) => change.id).sort()).toEqual([first[0].id, first[1].id].sort());
   });
 });
 
@@ -187,34 +231,5 @@ describe("counting clear bursts", () => {
     decidedOne[0].flag = 1;
     decidedOne[1].flag = -1;
     expect(clearBursts([...decidedOne, ...burst([50], 1), ...burst([95], 2)])).toBe(2);
-  });
-});
-
-describe("remembering a calibration that passed", () => {
-  const memory = () => {
-    const items = new Map<string, string>();
-    return { getItem: (key: string) => items.get(key) ?? null, setItem: (key: string, value: string) => void items.set(key, value) };
-  };
-
-  it("keeps one that passed, so the other shoots open too", () => {
-    const storage = memory();
-    expect(storedCalibration(storage)).toBeNull();
-    storeCalibration({ decided: 100, unchanged: 85 }, storage);
-    expect(storedCalibration(storage)).toEqual({ decided: 100, unchanged: 85 });
-  });
-
-  it("does not keep one that has not passed: too few bursts, or too many changed", () => {
-    const storage = memory();
-    storeCalibration({ decided: 40, unchanged: 40 }, storage);
-    storeCalibration({ decided: 100, unchanged: 70 }, storage);
-    expect(storedCalibration(storage)).toBeNull();
-  });
-
-  it("ignores what it cannot read", () => {
-    const storage = memory();
-    storage.setItem("framescout-sweep-calibrated", "{broken");
-    expect(storedCalibration(storage)).toBeNull();
-    storage.setItem("framescout-sweep-calibrated", JSON.stringify({ decided: 5, unchanged: 9 }));
-    expect(storedCalibration(storage)).toBeNull();
   });
 });

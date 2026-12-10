@@ -13,7 +13,7 @@ import {
 } from "../lib/burstReview";
 import type { MarkChange } from "../lib/marks";
 import { costliest } from "../lib/subject";
-import { GOOD_SCORE, triage } from "../lib/triage";
+import { GOOD_SCORE, recordReview, triage } from "../lib/triage";
 import { t } from "../strings";
 import { Picture, type PictureMode } from "./Picture";
 
@@ -129,6 +129,8 @@ export function BurstReview({
         onUndo();
         break;
       case "confirm":
+        // Counted before the marks land: only a burst nothing was marked in counts.
+        recordReview(burst, order, keep, manual);
         onCommit(confirmBurst(order, keep, manual));
         if (!go(at + 1)) onNotice(t.review.last);
         break;

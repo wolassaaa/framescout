@@ -1,5 +1,5 @@
 import type { Photo } from "../api";
-import { burstsOf, confirmBurst, decided, defaultKeep, opened } from "./burstReview";
+import { burstsOf, confirmBurst, defaultKeep, opened, outcome, type Manual } from "./burstReview";
 import type { MarkChange } from "./marks";
 
 /**
@@ -52,25 +52,10 @@ export function triage(burst: Photo[], marks = true): Triage {
 }
 
 export interface Agreement {
-  /** Bursts that would be clear and have every frame decided. */
+  /** Clear bursts confirmed one by one in the review, each counted once. */
   decided: number;
-  /** Of those, the ones decided exactly as proposed. */
+  /** Of those, the ones confirmed exactly as proposed. */
   unchanged: number;
-}
-
-/** How often the proposal for a clear burst was confirmed as it stood. */
-export function agreement(photos: Photo[]): Agreement {
-  let count = 0;
-  let unchanged = 0;
-  for (const burst of burstsOf(photos)) {
-    if (!decided(burst) || !triage(burst, false).clear) continue;
-    count += 1;
-    const asOpened = opened(burst);
-    const byId = new Map(burst.map((photo) => [photo.id, photo]));
-    const order = asOpened.order.map((id) => byId.get(id)!);
-    if (confirmBurst(order, asOpened.keep, new Map()).length === 0) unchanged += 1;
-  }
-  return { decided: count, unchanged };
 }
 
 export interface Calibration {
@@ -83,8 +68,8 @@ export interface Calibration {
 }
 
 /** Whether enough clear bursts were reviewed one by one, and confirmed unchanged often enough. */
-export function calibration(done: Agreement, clearBursts: number): Calibration {
-  const need = Math.max(1, Math.min(CALIBRATION_BURSTS, Math.ceil(clearBursts / 2)));
+export function calibration(done: Agreement): Calibration {
+  const need = CALIBRATION_BURSTS;
   const rate = done.decided ? done.unchanged / done.decided : 1;
   return { open: done.decided >= need && rate >= CALIBRATION_RATE, need, rate };
 }
@@ -92,6 +77,8 @@ export function calibration(done: Agreement, clearBursts: number): Calibration {
 export interface SweepEntry {
   /** The burst's first frame in capture order: what holds it back. */
   key: string;
+  /** Every frame's id: tells the burst from itself with frames added or gone. */
+  signature: string;
   size: number;
   /** The frames confirming would keep, best first. */
   kept: Photo[];
@@ -112,19 +99,23 @@ export interface Sweep {
 /**
  * The clear bursts that nobody has touched yet, and the marks confirming
  * them together would store: each keeps what it preselects and rejects the
- * rest. A burst whose key is in `held` stays out, for the review. The
+ * rest. A burst whose key is in `held` stays out, for the review. Given
+ * `only`, a burst whose signature is not in it is left out too: the sheet
+ * confirms the bursts it showed, not ones that turned clear since. The
  * changes are one list, so one undo takes them all back.
  */
-export function sweep(photos: Photo[], held: Set<string>): Sweep {
+export function sweep(photos: Photo[], held: Set<string>, only?: Set<string>): Sweep {
   const result: Sweep = { entries: [], bursts: 0, held: 0, changes: [], kept: 0, rejected: 0, rejectedBytes: 0 };
   for (const burst of burstsOf(photos)) {
     if (!triage(burst).clear) continue;
+    const signature = burst.map((photo) => photo.id).join("|");
+    if (only && !only.has(signature)) continue;
     const asOpened = opened(burst);
     const byId = new Map(burst.map((photo) => [photo.id, photo]));
     const order = asOpened.order.map((id) => byId.get(id)!);
     const key = burst[0].id;
     const isHeld = held.has(key);
-    result.entries.push({ key, size: burst.length, kept: order.slice(0, asOpened.keep), held: isHeld });
+    result.entries.push({ key, signature, size: burst.length, kept: order.slice(0, asOpened.keep), held: isHeld });
     if (isHeld) {
       result.held += 1;
       continue;
@@ -171,30 +162,60 @@ export function sweepAction(
   return action === "confirm" && event.repeat ? null : action;
 }
 
-const CALIBRATED_KEY = "framescout-sweep-calibrated";
+const REVIEWED_KEY = "framescout-sweep-reviewed";
 
-/**
- * The calibration that opened the sheet once, in any shoot: one pass is
- * enough to trust the preselection across the library. Null until then.
- */
-export function storedCalibration(storage: Pick<Storage, "getItem"> | undefined = globalThis.localStorage): Agreement | null {
+/** The most recent reviews kept: the rate follows how the preselection does now. */
+const REVIEWED_KEPT = 300;
+
+type Reviewed = [signature: string, unchanged: 0 | 1][];
+
+function readReviewed(storage: Pick<Storage, "getItem"> | undefined): Reviewed {
   try {
-    const value = JSON.parse(storage?.getItem(CALIBRATED_KEY) ?? "null");
-    const decided = Number(value?.decided);
-    const unchanged = Number(value?.unchanged);
-    if (!Number.isInteger(decided) || !Number.isInteger(unchanged) || decided < 1 || unchanged > decided) return null;
-    return { decided, unchanged };
+    const value = JSON.parse(storage?.getItem(REVIEWED_KEY) ?? "[]");
+    if (!Array.isArray(value)) return [];
+    return value.filter(
+      (item): item is [string, 0 | 1] => Array.isArray(item) && typeof item[0] === "string" && (item[1] === 0 || item[1] === 1)
+    );
   } catch {
-    return null;
+    return [];
   }
 }
 
-/** Keeps a calibration that passed; one that did not is not kept. */
-export function storeCalibration(done: Agreement, storage: Pick<Storage, "setItem"> | undefined = globalThis.localStorage) {
-  if (!calibration(done, Infinity).open) return;
+/**
+ * The clear bursts confirmed one by one so far, across every shoot, and how
+ * many of them as proposed. Bursts confirmed together on the sheet are never
+ * in it: only a look at one burst says whether its proposal stood.
+ */
+export function reviewed(storage: Pick<Storage, "getItem"> | undefined = globalThis.localStorage): Agreement {
+  const items = readReviewed(storage);
+  return { decided: items.length, unchanged: items.filter(([, unchanged]) => unchanged === 1).length };
+}
+
+/**
+ * Counts a burst confirmed in the review towards the calibration: whether
+ * it was confirmed as proposed, that is the frames the review opened it
+ * keeping are the ones kept and no others. Only a clear burst nothing was
+ * marked in before counts, so a second look at a burst already decided (or
+ * confirmed with the others) does not; confirming it again after an undo
+ * replaces what was counted.
+ */
+export function recordReview(
+  burst: Photo[],
+  order: Photo[],
+  keep: number,
+  manual: Map<string, Manual>,
+  storage: Pick<Storage, "getItem" | "setItem"> | undefined = globalThis.localStorage
+) {
+  if (burst.some((photo) => photo.flag !== 0) || !triage(burst, false).clear) return;
+  const asOpened = opened(burst);
+  const proposed = new Set(asOpened.order.slice(0, asOpened.keep));
+  const same = order.every((photo, rank) => (outcome(photo.id, rank, keep, manual) === "keep") === proposed.has(photo.id));
+  const signature = `${burst[0].id}:${burst.length}`;
+  const items = readReviewed(storage).filter(([item]) => item !== signature);
+  items.push([signature, same ? 1 : 0]);
   try {
-    storage?.setItem(CALIBRATED_KEY, JSON.stringify(done));
+    storage?.setItem(REVIEWED_KEY, JSON.stringify(items.slice(-REVIEWED_KEPT)));
   } catch {
-    // Storage may be unavailable; the sheet stays open for this shoot.
+    // Storage may be unavailable; the sheet then stays shut, which is safe.
   }
 }

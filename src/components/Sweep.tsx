@@ -1,17 +1,8 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { fileUrl, type Photo } from "../api";
 import { formatBytes } from "../lib/format";
 import type { MarkChange } from "../lib/marks";
-import {
-  agreement,
-  calibration,
-  clearBursts,
-  storeCalibration,
-  storedCalibration,
-  sweep,
-  sweepAction,
-  type SweepEntry
-} from "../lib/triage";
+import { calibration, clearBursts, reviewed, sweep, sweepAction, type SweepEntry } from "../lib/triage";
 import { t } from "../strings";
 import { Picture } from "./Picture";
 
@@ -46,47 +37,41 @@ const GAP = 10;
  * finds a kept frame that should not be; X holds its burst back for the
  * review, and Enter confirms the rest together. It opens only once enough
  * clear bursts were reviewed one by one and their proposals mostly stood.
+ * The bursts on it are the ones clear when it opened: one that turns clear
+ * while it is open (scores arriving, an undo) is not confirmed unseen.
  */
 export function Sweep({ photos, active, previews, isReady, onWant, onCommit, onUndo, onNotice, onClose }: SweepProps) {
   const [held, setHeld] = useState<Set<string>>(new Set());
-  const [focus, setFocus] = useState(0);
+  const [focusId, setFocusId] = useState<string | null>(null);
   const [enlarged, setEnlarged] = useState(false);
-  const plan = useMemo(() => sweep(photos, held), [photos, held]);
-  // Opened by enough clear bursts reviewed one by one in this shoot, or by a
-  // calibration that passed once before in any shoot.
-  const [earlier] = useState(() => storedCalibration());
-  const gate = useMemo(() => {
-    const done = agreement(photos);
-    const clear = clearBursts(photos);
-    const here = calibration(done, clear);
-    return { done, clear, ...here, open: here.open || earlier !== null };
-  }, [photos, earlier]);
-  // Kept the first time it passes, before any sweep: bursts confirmed
-  // together count as unchanged and would flatter it.
-  const kept = useRef(earlier !== null);
-  useEffect(() => {
-    if (kept.current || !calibration(gate.done, Infinity).open) return;
-    storeCalibration(gate.done);
-    kept.current = true;
-  }, [gate.done.decided, gate.done.unchanged]);
+  const [shownAtOpen] = useState(() => new Set(sweep(photos, new Set()).entries.map((entry) => entry.signature)));
+  const plan = useMemo(() => sweep(photos, held, shownAtOpen), [photos, held, shownAtOpen]);
+  // Counted from the bursts confirmed one by one in the review, in any shoot.
+  const [done] = useState(() => reviewed());
+  const gate = useMemo(() => ({ done, clear: clearBursts(photos), ...calibration(done) }), [photos, done]);
   const tiles = useMemo<Tile[]>(
     () => plan.entries.flatMap((entry) => entry.kept.map((photo, index) => ({ photo, entry, lead: index === 0 }))),
     [plan.entries]
   );
-  const at = Math.min(focus, Math.max(0, tiles.length - 1));
+  const at = Math.max(0, tiles.findIndex((tile) => tile.photo.id === focusId));
   const shown = tiles[at];
 
-  const sheet = useRef<HTMLDivElement>(null);
+  // Measured whenever the sheet is on screen again, after an enlarged frame
+  // or when it first has tiles to show.
+  const sheet = useRef<HTMLDivElement | null>(null);
+  const observer = useRef<ResizeObserver | null>(null);
   const [columns, setColumns] = useState(1);
-  useLayoutEffect(() => {
-    const element = sheet.current;
+  const sheetRef = useCallback((element: HTMLDivElement | null) => {
+    observer.current?.disconnect();
+    observer.current = null;
+    sheet.current = element;
     if (!element) return;
-    const observer = new ResizeObserver(([entry]) => {
+    const watch = new ResizeObserver(([entry]) => {
       setColumns(Math.max(1, Math.floor((entry.contentRect.width + GAP) / (CELL + GAP))));
     });
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, [gate.open]);
+    watch.observe(element);
+    observer.current = watch;
+  }, []);
 
   // The sheet shows thumbnails only: a full preview is made for the frame
   // being enlarged, not for every tile around it.
@@ -98,13 +83,16 @@ export function Sweep({ photos, active, previews, isReady, onWant, onCommit, onU
 
   useEffect(() => {
     sheet.current?.querySelector(".sweep-tile.is-focus")?.scrollIntoView({ block: "nearest" });
-  }, [at, columns]);
+  }, [at, columns, enlarged]);
 
   const onKey = (event: KeyboardEvent) => {
     if (event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement) return;
     const action = sweepAction(event, active);
     if (!action) return;
-    const move = (by: number) => setFocus(Math.min(Math.max(0, tiles.length - 1), Math.max(0, at + by)));
+    const move = (by: number) => {
+      const next = tiles[Math.min(Math.max(0, tiles.length - 1), Math.max(0, at + by))];
+      if (next) setFocusId(next.photo.id);
+    };
     switch (action) {
       case "undo":
         onUndo();
@@ -200,7 +188,7 @@ export function Sweep({ photos, active, previews, isReady, onWant, onCommit, onU
           {t.sweep.summary(plan.bursts, plan.kept, plan.rejected, formatBytes(plan.rejectedBytes))}
         </span>
         {plan.held > 0 && <span className="faint">{t.sweep.held(plan.held)}</span>}
-        {earlier && <span className="faint">{t.sweep.calibrated(earlier.decided, earlier.unchanged)}</span>}
+        <span className="faint">{t.sweep.calibrated(gate.done.decided, gate.done.unchanged)}</span>
       </header>
       {enlarged ? (
         <div className="review-stage">
@@ -217,7 +205,7 @@ export function Sweep({ photos, active, previews, isReady, onWant, onCommit, onU
           </div>
         </div>
       ) : (
-        <div className="sweep-sheet" ref={sheet}>
+        <div className="sweep-sheet" ref={sheetRef}>
           <p className="sweep-hint faint">{t.sweep.hint}</p>
           <div className="sweep-grid" style={{ gridTemplateColumns: `repeat(${columns}, ${CELL}px)`, gap: GAP }}>
             {tiles.map((tile, index) => {
@@ -225,7 +213,7 @@ export function Sweep({ photos, active, previews, isReady, onWant, onCommit, onU
                 .filter(Boolean)
                 .join(" ");
               return (
-                <button key={tile.photo.id} className={classes} tabIndex={-1} onClick={() => setFocus(index)} title={tile.photo.fileName}>
+                <button key={tile.photo.id} className={classes} tabIndex={-1} onClick={() => setFocusId(tile.photo.id)} title={tile.photo.fileName}>
                   {isReady(tile.photo.id) ? (
                     <img src={fileUrl(tile.photo.thumbPath)} alt="" draggable={false} loading="lazy" decoding="async" />
                   ) : (
