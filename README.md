@@ -13,11 +13,7 @@ npm install
 npm run app
 ```
 
-缩略图和预览默认放在 `%LOCALAPPDATA%\com.framescout.app\cache`。系统盘紧张时可以放到别的盘（缺了会重新生成，不影响照片和标记）：
-
-```powershell
-$env:FRAMESCOUT_CACHE = 'D:\FrameScoutCache'; npm run app
-```
+缩略图和预览跟着照片放：照片在哪个固定硬盘上，就放在那个盘根目录的 `FrameScoutCache` 里（`G:\f1\3.13\A.JPG` 的放 `G:\FrameScoutCache`），不占别的盘，外接硬盘拔走时缓存也跟着走。导入时这个文件夹和 `确定删除` 一样会跳过。存储卡和网络盘上的照片不往那里写，放在 `%LOCALAPPDATA%\com.framescout.app\cache`，或者用 `FRAMESCOUT_CACHE` 指定的文件夹。缓存缺了会重新生成，不影响照片和标记。
 
 ## 检查
 

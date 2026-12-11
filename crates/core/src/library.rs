@@ -1,7 +1,7 @@
 //! The photo library: one SQLite file plus a cache of derived images, both in
 //! the app's data directory. Nothing is ever written next to the photos.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -237,6 +237,10 @@ pub struct Prepared {
 /// thumbnail) are made when a photo is about to be shown. A library of
 /// 19,000 photos fills about 15 GB with previews, enough to fill a system
 /// drive that is short of room.
+/// The folder at the root of a fixed drive that holds the thumbnails and
+/// previews of the photos on that drive.
+pub const CACHE_DIR: &str = "FrameScoutCache";
+
 pub const EAGER_PREVIEW_FREE: u64 = 25 * 1024 * 1024 * 1024;
 
 /// Whether the background job should make previews ahead of time, given the
@@ -276,7 +280,14 @@ pub struct Library {
     /// while an import or a finishing run holds `db` for a long transaction.
     reader: Mutex<Connection>,
     data_dir: PathBuf,
+    /// Where the thumbnails and previews go: every photo's, or with
+    /// `beside_photos` only those of photos on a card, a network drive or
+    /// any drive that is not fixed.
     cache_dir: PathBuf,
+    /// Whether a photo on a fixed drive has its cache on that drive.
+    beside_photos: bool,
+    /// The cache folder of each drive already looked up, by drive letter.
+    drive_caches: Mutex<HashMap<String, PathBuf>>,
 }
 
 impl Library {
@@ -288,6 +299,19 @@ impl Library {
     /// `cache_dir`. They are made again from the photos whenever missing, so
     /// the cache can sit on whichever drive has room.
     pub fn open_with_cache(data_dir: &Path, cache_dir: &Path) -> Result<Self> {
+        Self::open_inner(data_dir, cache_dir, false)
+    }
+
+    /// The app's library: the thumbnails and previews of a photo on a fixed
+    /// drive go to [`CACHE_DIR`] at that drive's root, beside the photos
+    /// (`G:\f1\3.13\A.JPG` to `G:\FrameScoutCache`), so a library on an
+    /// external drive takes its cache along and fills no other drive. A
+    /// card or a network drive is not written to: those go to `fallback`.
+    pub fn open_beside_photos(data_dir: &Path, fallback: &Path) -> Result<Self> {
+        Self::open_inner(data_dir, fallback, true)
+    }
+
+    fn open_inner(data_dir: &Path, cache_dir: &Path, beside_photos: bool) -> Result<Self> {
         fs::create_dir_all(data_dir).with_context(|| format!("create {}", data_dir.display()))?;
         let mut connection =
             Connection::open(data_dir.join("library.sqlite")).context("open library database")?;
@@ -304,6 +328,8 @@ impl Library {
             reader: Mutex::new(reader),
             data_dir: data_dir.to_path_buf(),
             cache_dir: cache_dir.to_path_buf(),
+            beside_photos,
+            drive_caches: Mutex::new(HashMap::new()),
         };
         // Moves a run wrote down and never recorded, because the app died.
         // Failing here must not keep the library shut: it is tried again
@@ -501,16 +527,16 @@ impl Library {
     }
 
     fn cover(&self, db: &Connection, shoot_id: &str) -> Result<Option<String>> {
-        let key: Option<String> = db
+        let first: Option<(String, String)> = db
             .query_row(
-                "SELECT derive_key FROM photos WHERE shoot_id = ?1 AND recycled_batch IS NULL
+                "SELECT jpeg_path, derive_key FROM photos WHERE shoot_id = ?1 AND recycled_batch IS NULL
                  ORDER BY captured_at IS NULL, captured_at, jpeg_path LIMIT 1",
                 params![shoot_id],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?;
-        Ok(key
-            .map(|key| self.derived_path(&key, DerivedKind::Thumb))
+        Ok(first
+            .map(|(path, key)| self.derived_path(Path::new(&path), &key, DerivedKind::Thumb))
             .filter(|path| path.exists())
             .map(|path| path.to_string_lossy().into_owned()))
     }
@@ -548,11 +574,12 @@ impl Library {
         // file checks must not hold up whoever needs it next.
         let mut photos = Vec::with_capacity(listed.len());
         for (mut photo, key) in listed {
-            let thumb = self.derived_path(&key, DerivedKind::Thumb);
+            let source = PathBuf::from(&photo.jpeg_path);
+            let thumb = self.derived_path(&source, &key, DerivedKind::Thumb);
             photo.thumb_ready = thumb.exists();
             photo.thumb_path = thumb.to_string_lossy().into_owned();
             photo.preview_path = self
-                .derived_path(&key, DerivedKind::Preview)
+                .derived_path(&source, &key, DerivedKind::Preview)
                 .to_string_lossy()
                 .into_owned();
             photos.push(photo);
@@ -653,12 +680,46 @@ impl Library {
         Ok(())
     }
 
-    fn derived_path(&self, derive_key: &str, kind: DerivedKind) -> PathBuf {
+    /// The folder that holds the thumbnails and previews of the photo at
+    /// `source` (or of the photos in a folder there): see
+    /// [`Library::open_beside_photos`]. Asks Windows once per drive.
+    pub fn cache_dir_for(&self, source: &Path) -> PathBuf {
+        if !self.beside_photos {
+            return self.cache_dir.clone();
+        }
+        let plain = crate::recycle::plain_path(source);
+        let Some(std::path::Component::Prefix(prefix)) = plain.components().next() else {
+            return self.cache_dir.clone();
+        };
+        let std::path::Prefix::Disk(letter) = prefix.kind() else {
+            // A network share (\\server\share): not written to.
+            return self.cache_dir.clone();
+        };
+        let letter = (letter as char).to_ascii_uppercase().to_string();
+        let mut caches = self
+            .drive_caches
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        caches
+            .entry(letter)
+            .or_insert_with(|| {
+                use crate::recycle::{DriveKind, RecycleBin, SystemBin};
+                let volume = SystemBin.volume(&plain);
+                if volume.kind == DriveKind::Fixed && !volume.root.as_os_str().is_empty() {
+                    volume.root.join(CACHE_DIR)
+                } else {
+                    self.cache_dir.clone()
+                }
+            })
+            .clone()
+    }
+
+    fn derived_path(&self, source: &Path, derive_key: &str, kind: DerivedKind) -> PathBuf {
         let suffix = match kind {
             DerivedKind::Thumb => "t",
             DerivedKind::Preview => "p",
         };
-        self.cache_dir
+        self.cache_dir_for(source)
             .join(&derive_key[..2])
             .join(format!("{derive_key}_{suffix}.jpg"))
     }
@@ -686,9 +747,26 @@ impl Library {
         self.prepare_with(photo_id, true)
     }
 
-    /// Free bytes on the drive that holds the cache; `None` when unknown.
-    pub fn cache_free_space(&self) -> Option<u64> {
-        free_space(&self.data_dir)
+    /// Free bytes on the drive that holds the cache of the photos at
+    /// `source` (a photo or their folder); `None` when unknown.
+    pub fn cache_free_space(&self, source: &Path) -> Option<u64> {
+        let cache = self.cache_dir_for(source);
+        // The cache folder may not be there yet: ask about its drive.
+        let existing = cache.ancestors().find(|path| path.exists())?;
+        free_space(existing)
+    }
+
+    /// Like [`Library::cache_free_space`], for the photo `photo_id`.
+    pub fn cache_free_space_of(&self, photo_id: &str) -> Option<u64> {
+        let path: String = self
+            .reader()
+            .query_row(
+                "SELECT jpeg_path FROM photos WHERE id = ?1",
+                params![photo_id],
+                |row| row.get(0),
+            )
+            .ok()?;
+        self.cache_free_space(Path::new(&path))
     }
 
     /// Like [`Library::prepare`]; without `previews` only the thumbnail is
@@ -730,8 +808,8 @@ impl Library {
             )
             .optional()?
             .with_context(|| format!("unknown photo {photo_id}"))?;
-        let thumb = self.derived_path(&derive_key, DerivedKind::Thumb);
-        let preview = self.derived_path(&derive_key, DerivedKind::Preview);
+        let thumb = self.derived_path(Path::new(&jpeg_path), &derive_key, DerivedKind::Thumb);
+        let preview = self.derived_path(Path::new(&jpeg_path), &derive_key, DerivedKind::Preview);
         let missing: Vec<(&Path, DerivedKind)> = [
             (thumb.as_path(), DerivedKind::Thumb),
             (preview.as_path(), DerivedKind::Preview),
@@ -806,7 +884,7 @@ impl Library {
             .with_context(|| format!("unknown photo {photo_id}"))?;
         let paths: Vec<PathBuf> = kinds
             .iter()
-            .map(|kind| self.derived_path(&derive_key, *kind))
+            .map(|kind| self.derived_path(Path::new(&jpeg_path), &derive_key, *kind))
             .collect();
         let missing: Vec<(&Path, DerivedKind)> = paths
             .iter()
@@ -1116,6 +1194,33 @@ mod tests {
         assert!(regenerated.preview.is_some_and(|p| p.exists()));
         assert_eq!(regenerated.score, sharp.score);
         assert_eq!(before, fingerprint(photos_dir.path()));
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn a_photo_on_a_fixed_drive_has_its_cache_on_that_drive() {
+        let data_dir = tempfile::tempdir().unwrap();
+        let fallback = tempfile::tempdir().unwrap();
+        let library = Library::open_beside_photos(data_dir.path(), fallback.path()).unwrap();
+        // The temporary folder is on the system drive, which is fixed.
+        let photo = data_dir.path().join("A.JPG");
+        let drive = crate::recycle::plain_path(data_dir.path())
+            .components()
+            .next()
+            .unwrap()
+            .as_os_str()
+            .to_os_string();
+        let expected = PathBuf::from(format!("{}\\{CACHE_DIR}", drive.to_string_lossy()));
+        assert_eq!(library.cache_dir_for(&photo), expected);
+        // Only a path is worked out: nothing is written there.
+        // A network share is never written to.
+        assert_eq!(
+            library.cache_dir_for(Path::new(r"\\server\share\f1\A.JPG")),
+            fallback.path()
+        );
+        // A library opened with one cache keeps every photo's there.
+        let single = Library::open_with_cache(data_dir.path(), fallback.path()).unwrap();
+        assert_eq!(single.cache_dir_for(&photo), fallback.path());
     }
 
     #[test]

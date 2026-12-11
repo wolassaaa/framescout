@@ -167,9 +167,14 @@ fn to_message(error: anyhow::Error) -> String {
 // window's own thread, and the window stops answering while it waits.
 
 #[tauri::command]
-async fn list_shoots(state: State<'_, AppState>) -> CommandResult<Vec<Shoot>> {
+async fn list_shoots(app: AppHandle, state: State<'_, AppState>) -> CommandResult<Vec<Shoot>> {
     let library = state.library.clone();
-    blocking(move || library.shoots()).await
+    let shoots = blocking(move || library.shoots()).await?;
+    // The covers are in each drive's cache.
+    for shoot in &shoots {
+        allow_cache(&app, &state, shoot);
+    }
+    Ok(shoots)
 }
 
 #[tauri::command]
@@ -201,7 +206,7 @@ async fn import_folder(
         })
     })
     .await?;
-    allow_reading(&app, &opened.shoot);
+    allow_reading(&app, &state, &opened.shoot);
     start_cache_job(app, &state, &opened.shoot.id, &opened.photos);
     Ok(opened)
 }
@@ -209,10 +214,18 @@ async fn import_folder(
 /// Lets the interface read the photos of a shoot's folder, so the loupe can
 /// show the camera's own JPEG one pixel to one. The asset protocol only
 /// serves files; nothing in the folder can be changed through it.
-fn allow_reading(app: &AppHandle, shoot: &Shoot) {
+fn allow_reading(app: &AppHandle, state: &AppState, shoot: &Shoot) {
     let _ = app
         .asset_protocol_scope()
         .allow_directory(Path::new(&shoot.root), true);
+    allow_cache(app, state, shoot);
+}
+
+/// Lets the interface read the thumbnails and previews of a shoot's photos,
+/// in the cache of the drive they are on.
+fn allow_cache(app: &AppHandle, state: &AppState, shoot: &Shoot) {
+    let cache = state.library.cache_dir_for(Path::new(&shoot.root));
+    let _ = app.asset_protocol_scope().allow_directory(&cache, true);
 }
 
 /// A shoot and its photos as they are now. `model` is the detector's model
@@ -242,7 +255,7 @@ async fn open_shoot(
     let library = state.library.clone();
     let model = state.subject_model.clone();
     let opened = blocking(move || load_shoot(&library, &shoot_id, model.as_deref())).await?;
-    allow_reading(&app, &opened.shoot);
+    allow_reading(&app, &state, &opened.shoot);
     start_cache_job(app, &state, &opened.shoot.id, &opened.photos);
     Ok(opened)
 }
@@ -566,9 +579,9 @@ fn copy_card(
         let shoot = library.add_photos(&dest, std::mem::take(landed))?;
         *shoot_id = Some(shoot.id);
         // Thumbnails for the new photos, alongside the copy.
-        let (app, library) = (app.clone(), library.clone());
+        let (app, library, folder) = (app.clone(), library.clone(), dest.clone());
         pool.spawn(move || {
-            let previews = eager_previews(library.cache_free_space());
+            let previews = eager_previews(library.cache_free_space(&folder));
             ids.par_iter()
                 .for_each(|id| derive_and_announce(&app, &library, id, previews));
         });
@@ -651,7 +664,7 @@ async fn shoot_photos(
     let library = state.library.clone();
     let model = state.subject_model.clone();
     let opened = blocking(move || load_shoot(&library, &shoot_id, model.as_deref())).await?;
-    allow_reading(&app, &opened.shoot);
+    allow_reading(&app, &state, &opened.shoot);
     Ok(opened)
 }
 
@@ -786,7 +799,8 @@ fn start_cache_job(app: AppHandle, state: &State<'_, AppState>, shoot_id: &str, 
             if current.load(Ordering::SeqCst) != generation {
                 return;
             }
-            let previews = eager_previews(library.cache_free_space());
+            let previews =
+                eager_previews(batch.first().and_then(|id| library.cache_free_space_of(id)));
             pool.install(|| {
                 batch.par_iter().for_each(|id| {
                     derive_and_announce(&app, &library, id, previews);
@@ -1056,12 +1070,14 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let data_dir = app.path().app_local_data_dir()?;
-            // The thumbnails and previews may go to another drive with room:
-            // FRAMESCOUT_CACHE names the folder. They are made again when missing.
+            // The thumbnails and previews of photos on a fixed drive go to
+            // that drive (`FrameScoutCache` at its root); those of photos on
+            // a card or a network drive go here, or to the folder
+            // FRAMESCOUT_CACHE names. They are made again when missing.
             let cache_dir = std::env::var_os("FRAMESCOUT_CACHE")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| data_dir.join("cache"));
-            let library = Library::open_with_cache(&data_dir, &cache_dir)?;
+            let library = Library::open_beside_photos(&data_dir, &cache_dir)?;
             let _ = app.asset_protocol_scope().allow_directory(&cache_dir, true);
             // Leave one core for the UI and the preview requests.
             let threads = std::thread::available_parallelism()

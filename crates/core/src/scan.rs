@@ -36,7 +36,7 @@ pub fn scan_folder(root: &Path) -> ScanResult {
     // Key: (directory, lower-case stem). BTreeMap keeps the output stable.
     // Photos in the holding folder have been rejected and moved out: they
     // are not part of any shoot again, whichever folder is imported.
-    if in_holding(root) {
+    if in_holding(root) || in_cache(root) {
         return ScanResult::default();
     }
     let mut slots: BTreeMap<(PathBuf, String), Slot> = BTreeMap::new();
@@ -97,11 +97,20 @@ pub fn scan_folder(root: &Path) -> ScanResult {
     result
 }
 
-/// Folders that never hold a shoot's photos: the holding folder, and the
-/// folders Windows keeps at a drive's root (the Recycle Bin, whose files
-/// are rejects, and restore points, which cannot be read).
+/// Whether `path` is FrameScout's cache folder or lies inside one: its
+/// JPEGs are thumbnails and previews, not photos.
+fn in_cache(path: &Path) -> bool {
+    path.components()
+        .any(|part| part.as_os_str() == crate::library::CACHE_DIR)
+}
+
+/// Folders that never hold a shoot's photos: the holding folder, the cache
+/// FrameScout keeps at a drive's root, and the folders Windows keeps there
+/// (the Recycle Bin, whose files are rejects, and restore points, which
+/// cannot be read).
 fn skipped_folder(name: &std::ffi::OsStr) -> bool {
     name == HOLDING_DIR
+        || name == crate::library::CACHE_DIR
         || name.to_str().is_some_and(|name| {
             ["$RECYCLE.BIN", "RECYCLER", "System Volume Information"]
                 .iter()
@@ -167,6 +176,32 @@ mod tests {
         );
         assert_eq!(result.raw_only.len(), 1);
         assert!(result.raw_only[0].ends_with("IMG_0003.CR2"));
+    }
+
+    #[test]
+    fn scan_skips_the_cache_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        for folder in ["100EOSR5", "FrameScoutCache/ab"] {
+            fs::create_dir_all(root.join(folder)).unwrap();
+        }
+        for name in ["100EOSR5/A.JPG", "FrameScoutCache/ab/abcd_t.jpg"] {
+            fs::write(root.join(name), b"x").unwrap();
+        }
+        let names: Vec<_> = scan_folder(root)
+            .photos
+            .iter()
+            .map(|photo| {
+                photo
+                    .jpeg
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        assert_eq!(names, ["A.JPG"]);
+        assert!(scan_folder(&root.join("FrameScoutCache")).photos.is_empty());
     }
 
     #[test]
