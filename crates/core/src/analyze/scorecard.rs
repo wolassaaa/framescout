@@ -377,6 +377,7 @@ mod tests {
             highlight_clip: 0.0,
             crisp,
             focus: None,
+            focus_box: None,
         }
     }
 

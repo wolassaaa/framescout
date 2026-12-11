@@ -1,6 +1,7 @@
 import type { Photo } from "../api";
 import { burstsOf, confirmBurst, defaultKeep, opened, outcome, type Manual, type Opened } from "./burstReview";
 import type { MarkChange } from "./marks";
+import { measuresOf, shareOfBest } from "./rank";
 
 /**
  * Exception review: bursts whose proposal is safe to take as it stands are
@@ -23,7 +24,21 @@ export const CALIBRATION_BURSTS = 100;
 /** The share of those that must have been confirmed without a change. */
 export const CALIBRATION_RATE = 0.8;
 
-export type Doubt = "unscored" | "noSubject" | "weak" | "mixed" | "otherSubject" | "touched";
+export type Doubt =
+  | "unscored"
+  | "noSubject"
+  | "weak"
+  | "mixed"
+  | "otherSubject"
+  | "disagree"
+  | "touched";
+
+/**
+ * A kept frame this far down the burst's best on one look (share on the log
+ * scale of `rank.shareOfBest`, so 0.5 is about a third of the best) while
+ * the other looks kept it: the looks disagree, and the person should see it.
+ */
+export const DISAGREE_BELOW = 0.5;
 
 export type Triage = { clear: true } | { clear: false; why: Doubt };
 
@@ -48,7 +63,25 @@ export function triage(burst: Photo[], marks = true): Triage {
     .slice(keep)
     .some(({ subject }) => subject!.category !== category && SUBJECTS.has(subject!.category) && subject!.score >= GOOD_SCORE);
   if (other) return { clear: false, why: "otherSubject" };
+  if (burst.length > 1 && disagrees(burst, kept)) return { clear: false, why: "disagree" };
   return { clear: true };
+}
+
+/**
+ * Whether a kept frame is far behind the burst's best on the sharpness the
+ * ranking leans on: at the AF points when the camera named them, else the
+ * sharpest part of the frame.
+ */
+function disagrees(burst: Photo[], kept: Photo[]): boolean {
+  const measures = measuresOf(burst);
+  const look = measures.includes("focus")
+    ? (photo: Photo) => photo.score?.focus ?? 0
+    : measures.includes("sharpness")
+      ? (photo: Photo) => photo.score?.sharpness ?? 0
+      : null;
+  if (!look) return false;
+  const best = Math.max(...burst.map(look));
+  return kept.some((photo) => shareOfBest(look(photo), best) < DISAGREE_BELOW);
 }
 
 export interface Agreement {

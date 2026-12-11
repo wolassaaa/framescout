@@ -132,6 +132,7 @@ mod tests {
             highlight_clip: 0.01,
             crisp: 5000.0,
             focus: None,
+            focus_box: None,
         }
     }
 
@@ -201,6 +202,7 @@ mod tests {
         let smeared = Frame {
             crisp: 150.0,
             focus: None,
+            focus_box: None,
             ..frame(300.0)
         };
         assert_eq!(
@@ -215,6 +217,7 @@ mod tests {
         let blurred = Frame {
             crisp: 10.0,
             focus: None,
+            focus_box: None,
             ..frame(5.0)
         };
         assert_eq!(

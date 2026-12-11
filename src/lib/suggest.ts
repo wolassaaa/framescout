@@ -1,5 +1,6 @@
 import type { Photo } from "../api";
-import { basisOf, burstsOf, burstScores, defaultKeep, ranked, type Basis } from "./burstReview";
+import { burstsOf, defaultKeep, ranked } from "./burstReview";
+import { rankBurst, rankKeys, type Measure } from "./rank";
 import { suggestionStands } from "./sharpness";
 
 /**
@@ -16,28 +17,32 @@ export interface Suggestion {
   /** 0 for the best frame of the burst. */
   rank: number;
   size: number;
-  /** What the burst is ranked by, or `quick` when the quick pass turned the frame down. */
-  basis: Basis | "quick";
+  /** The looks the burst is ranked by; empty when the quick pass turned the frame down. */
+  measures: Measure[];
+  /** The frame's weighted mean of those looks, 0 to 1. */
+  value: number | null;
+  /** The camera's AF box missed the subject. */
+  off: boolean;
 }
 
 /** A tag for every frame that has a measure; frames not measured yet have none. */
 export function suggestions(photos: Photo[]): Map<string, Suggestion> {
   const result = new Map<string, Suggestion>();
   for (const burst of burstsOf(photos)) {
-    const scores = burstScores(burst);
-    const basis = basisOf(burst);
+    const ranking = rankBurst(burst);
+    const scores = rankKeys(ranking);
     const keep = defaultKeep(burst.length);
     ranked(burst, scores).forEach((photo, rank) => {
-      // A frame the camera found no focus for still gets a tag (it ranks last); an unmeasured one does not.
-      const measured = (scores.get(photo.id) ?? -1) >= 0 || (basis === "focus" && photo.score);
-      if (!measured) return;
+      if ((scores.get(photo.id) ?? -1) < 0) return;
       const size = burst.length;
+      const value = ranking.value.get(photo.id) ?? null;
+      const off = ranking.off.has(photo.id);
       if (photo.score?.verdict === "reject") {
-        result.set(photo.id, { pick: "drop", rank, size, basis: "quick" });
+        result.set(photo.id, { pick: "drop", rank, size, measures: [], value, off });
         return;
       }
       const pick: Pick = rank === 0 ? "best" : rank < keep ? "second" : "drop";
-      result.set(photo.id, { pick, rank, size, basis });
+      result.set(photo.id, { pick, rank, size, measures: ranking.measures, value, off });
     });
   }
   return result;

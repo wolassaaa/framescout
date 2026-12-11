@@ -39,7 +39,8 @@ pub use subject::{Subject, SUBJECT_VERSION};
 /// Thresholds can change freely: verdicts are worked out when photos load.
 /// 2: `crisp` added, and the proxy made with the SIMD resize.
 /// 3: `focus`, the sharpness at the camera's AF points.
-pub const MEASURE_VERSION: u32 = 3;
+/// 4: `focus_box`, where those points are.
+pub const MEASURE_VERSION: u32 = 4;
 
 /// One photo's quick-pass result, as the interface shows it.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -51,6 +52,8 @@ pub struct Score {
     pub whole: f64,
     /// Sharpness where the camera focused; `None` when the photo names no AF point.
     pub focus: Option<f64>,
+    /// The box around the AF points in focus, as upright shares of the frame.
+    pub focus_box: Option<[f32; 4]>,
     pub verdict: Verdict,
     pub reasons: Vec<Reason>,
 }
@@ -62,6 +65,7 @@ impl Score {
             sharpness: frame.peak,
             whole: frame.whole,
             focus: frame.focus,
+            focus_box: frame.focus_box,
             verdict: judgement.verdict,
             reasons: judgement.reasons,
         }
@@ -83,6 +87,7 @@ pub fn measure_at(image: DynamicImage, focused: &[Area]) -> Option<Frame> {
 pub fn measure_proxy(image: &RgbImage, focused: &[Area]) -> Option<Frame> {
     let mut frame = quality::measure_frame(image)?;
     frame.focus = focus::measure(image, focused);
+    frame.focus_box = frame.focus.and(focus::bounds(focused));
     Some(frame)
 }
 
@@ -125,6 +130,7 @@ mod tests {
             highlight_clip: 0.0,
             crisp: 0.0,
             focus: None,
+            focus_box: None,
         };
         let score = Score::new(&frame, Some(0.001), &MOTORSPORT);
         assert_eq!(score.verdict, Verdict::Reject);

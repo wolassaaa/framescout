@@ -8,11 +8,11 @@ import {
   outcome,
   reviewAction,
   standing,
-  type Basis,
   type Manual,
   type Opened
 } from "../lib/burstReview";
 import type { MarkChange } from "../lib/marks";
+import { rankBurst } from "../lib/rank";
 import { costliest } from "../lib/subject";
 import { GOOD_SCORE, recordReview, triage } from "../lib/triage";
 import { t } from "../strings";
@@ -39,10 +39,16 @@ interface BurstReviewProps {
   onSweep: () => void;
 }
 
-/** The number a frame is ranked by, as the list shows it. */
-function measureShown(photo: Photo, basis: Basis): string {
-  const value = basis === "focus" ? photo.score?.focus : basis === "subject" ? photo.subject?.score : photo.score?.sharpness;
-  return typeof value === "number" ? Math.round(value).toLocaleString() : "–";
+/** A frame's weighted mean of its looks, out of 100, as the list shows it. */
+function valueShown(value: number | null | undefined): string {
+  return typeof value === "number" ? String(Math.round(value * 100)) : "–";
+}
+
+/** A frame's three looks as text: sharpness at the AF points, detector score, sharpest part. */
+function looksOf(photo: Photo): string {
+  const number = (value: number | null | undefined) =>
+    typeof value === "number" ? Math.round(value).toLocaleString() : "–";
+  return t.review.looks(number(photo.score?.focus), number(photo.subject?.score), number(photo.score?.sharpness));
 }
 
 /**
@@ -84,7 +90,9 @@ export function BurstReview({
   const [focusId, setFocusId] = useState<string | null>(startAt);
   const [mode, setMode] = useState<PictureMode>("subject");
 
-  const { keep, basis } = review;
+  const { keep } = review;
+  const ranking = useMemo(() => rankBurst(burst), [burst]);
+  const [boxes, setBoxes] = useState(true);
   const order = useMemo(() => {
     const byId = new Map(burst.map((photo) => [photo.id, photo]));
     return review.order.flatMap((id) => byId.get(id) ?? []);
@@ -181,6 +189,9 @@ export function BurstReview({
       case "sweep":
         onSweep();
         break;
+      case "boxes":
+        setBoxes((value) => !value);
+        break;
     }
     event.preventDefault();
   };
@@ -216,7 +227,7 @@ export function BurstReview({
         <span className="review-position mono">{t.review.position(at + 1, bursts.length)}</span>
         <span className="faint">{t.review.decided(bursts.filter(decided).length)}</span>
         <span className="review-keeping">{order.length > 1 ? t.review.keeping(order.length, kept) : t.review.single(kept > 0)}</span>
-        <span className="faint">{t.review.by[basis]}</span>
+        <span className="faint">{t.review.by(review.measures.map((measure) => t.measures[measure]))}</span>
         {burst.length > 1 && <span className={doubt ? "review-doubt" : "faint"}>{doubt ?? t.review.clear}</span>}
       </header>
       <div className="review-body">
@@ -226,10 +237,12 @@ export function BurstReview({
             previewPath={previews.get(shown.id)}
             thumbPath={isReady(shown.id) ? shown.thumbPath : undefined}
             mode={mode}
-            showBox={mode !== "full"}
+            showBox={boxes && mode !== "full"}
           />
           <div className="review-caption mono">
             <span>{shown.fileName}</span>
+            <span>{looksOf(shown)}</span>
+            {ranking.off.has(shown.id) && <span className="review-doubt">{t.review.focusOff}</span>}
             {shown.subject && (
               <span>
                 {t.subject.category[shown.subject.category]} {t.subject.score(shown.subject.score)}
@@ -254,11 +267,17 @@ export function BurstReview({
               .filter(Boolean)
               .join(" ");
             return (
-              <button key={photo.id} className={classes} onClick={() => setFocusId(photo.id)} tabIndex={-1} title={photo.fileName}>
+              <button
+                key={photo.id}
+                className={classes}
+                onClick={() => setFocusId(photo.id)}
+                tabIndex={-1}
+                title={`${photo.fileName} · ${looksOf(photo)}`}
+              >
                 {isReady(photo.id) ? <img src={fileUrl(photo.thumbPath)} alt="" draggable={false} /> : <span className="review-blank" />}
                 <span className="review-rank mono">{rank + 1}</span>
                 <span className="review-score mono">
-                  {measureShown(photo, basis)}
+                  {valueShown(ranking.value.get(photo.id))}
                 </span>
                 <span className="review-way">
                   {way === "keep" ? t.review.keep : t.review.reject}
@@ -281,6 +300,7 @@ export function BurstReview({
         <ReviewKey caps={["Z"]} label={t.review.keys.full} />
         <ReviewKey caps={[t.review.keys.space]} label={t.review.keys.whole} />
         <ReviewKey caps={["A"]} label={t.review.keys.sweep} />
+        <ReviewKey caps={["O"]} label={t.review.keys.boxes} />
         <ReviewKey caps={["Ctrl", "Z"]} label={t.keys.undo} />
         <ReviewKey caps={["Esc"]} label={t.review.keys.back} />
       </footer>

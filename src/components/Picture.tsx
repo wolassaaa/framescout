@@ -12,7 +12,7 @@ interface PictureProps {
   /** Shown until the preview is there. */
   thumbPath: string | undefined;
   mode: PictureMode;
-  /** Draw the subject's box. */
+  /** Draw the subject's box and the camera's AF box. */
   showBox: boolean;
   /** An `elementtiming` name for the image, where its first drawing is timed. */
   timing?: string;
@@ -79,6 +79,7 @@ export function Picture({ photo, previewPath, thumbPath, mode, showBox, timing }
   const own = preview?.id === photo.id ? preview : null;
   const shape = own ?? upright;
   const box = photo.subject?.box ?? null;
+  const focusBox = photo.score?.focusBox ?? null;
 
   // The picture fitted into the stage, then enlarged as the mode asks.
   let sheet: Size | null = null;
@@ -154,6 +155,18 @@ export function Picture({ photo, previewPath, thumbPath, mode, showBox, timing }
               if (naturalWidth > 0) setPreview({ id: photo.id, width: naturalWidth, height: naturalHeight });
             }}
           />
+          {showBox && focusBox && sheet && !standin && (
+            <div
+              className="focus-box"
+              title={t.review.focusBox}
+              style={{
+                left: focusBox[0] * sheet.width,
+                top: focusBox[1] * sheet.height,
+                width: focusBox[2] * sheet.width,
+                height: focusBox[3] * sheet.height
+              }}
+            />
+          )}
           {showBox && box && sheet && !standin && (
             <div
               className="subject-box"

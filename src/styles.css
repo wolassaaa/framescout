@@ -865,6 +865,15 @@ input:focus-visible {
   white-space: nowrap;
 }
 
+/* The camera's AF points in focus: dashed, so it reads apart from the subject's box. */
+.focus-box {
+  position: absolute;
+  border: 1.5px dashed var(--safe);
+  border-radius: 2px;
+  box-shadow: 0 0 0 1px rgb(13 12 11 / 0.55);
+  pointer-events: none;
+}
+
 /* Culling by burst */
 .review {
   position: absolute;

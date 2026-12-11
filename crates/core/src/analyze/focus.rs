@@ -41,6 +41,15 @@ pub fn measure(image: &RgbImage, areas: &[Area]) -> Option<f64> {
     Some(sharper[sharper.len() / 2])
 }
 
+/// The box around `areas` (left, top, width, height); `None` without any.
+pub fn bounds(areas: &[Area]) -> Option<[f32; 4]> {
+    let left = areas.iter().map(|a| a[0]).reduce(f32::min)?;
+    let top = areas.iter().map(|a| a[1]).reduce(f32::min)?;
+    let right = areas.iter().map(|a| a[0] + a[2]).reduce(f32::max)?;
+    let bottom = areas.iter().map(|a| a[1] + a[3]).reduce(f32::max)?;
+    Some([left, top, right - left, bottom - top])
+}
+
 fn laplacian_variance(gray: &[f32], width: u32, height: u32, area: Area) -> Option<f64> {
     let [l, t, w, h] = area;
     let pixel = |share: f32, size: u32| ((share * size as f32).round().max(0.0) as u32).min(size);
@@ -95,6 +104,20 @@ mod tests {
         let flat = [0.1, 0.2, 0.2, 0.4];
         let mostly_flat = measure(&image, &[flat, flat, stripes, stripes]).unwrap();
         assert!(mostly_flat > 1000.0);
+    }
+
+    #[test]
+    fn the_box_holds_every_point() {
+        let found = bounds(&[[0.1, 0.2, 0.1, 0.1], [0.5, 0.1, 0.2, 0.3]]).unwrap();
+        let expected = [0.1, 0.1, 0.6, 0.3];
+        assert!(
+            found
+                .iter()
+                .zip(expected)
+                .all(|(a, b)| (a - b).abs() < 1e-6),
+            "{found:?}"
+        );
+        assert_eq!(bounds(&[]), None);
     }
 
     #[test]

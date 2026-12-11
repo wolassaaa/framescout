@@ -101,6 +101,8 @@ export interface Score {
   whole: number;
   /** Sharpness at the AF points the camera reports in focus; null when the photo names none. */
   focus?: number | null;
+  /** The box around those AF points, as upright shares of the frame: left, top, width, height. */
+  focusBox?: [number, number, number, number] | null;
   verdict: Verdict;
   reasons: Reason[];
 }

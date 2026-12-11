@@ -61,7 +61,7 @@ describe("suggestions", () => {
       "drop",
       "drop"
     ]);
-    expect(picks.get(frames[2].id)).toMatchObject({ rank: 1, size: 7, basis: "subject" });
+    expect(picks.get(frames[2].id)).toMatchObject({ rank: 1, size: 7, measures: ["subject"] });
   });
 
   it("ranks by sharpness while the detector has not looked at every frame", () => {
@@ -70,7 +70,7 @@ describe("suggestions", () => {
       photo({ burstSize: 2, score: quick(30) })
     ];
     const picks = suggestions(frames);
-    expect(picks.get(frames[1].id)).toMatchObject({ pick: "best", basis: "sharpness" });
+    expect(picks.get(frames[1].id)).toMatchObject({ pick: "best", measures: ["sharpness"] });
     expect(picks.get(frames[0].id)?.pick).toBe("drop");
   });
 
@@ -83,7 +83,7 @@ describe("suggestions", () => {
 
   it("drops a frame the quick pass turns down, even alone", () => {
     const [alone] = [photo({ score: quick(2, "reject") })];
-    expect(suggestions([alone]).get(alone.id)).toMatchObject({ pick: "drop", basis: "quick" });
+    expect(suggestions([alone]).get(alone.id)).toMatchObject({ pick: "drop", measures: [] });
   });
 
   it("stops counting a frame kept by hand as one to drop", () => {
@@ -111,7 +111,7 @@ describe("suggestions", () => {
     ]);
     const picks = suggestions(frames);
     expect(frames.map((frame) => picks.get(frame.id)?.pick)).toEqual(["drop", "best", "drop"]);
-    expect(picks.get(frames[1].id)?.basis).toBe("focus");
+    expect(picks.get(frames[1].id)?.measures).toEqual(["focus", "subject", "sharpness"]);
   });
 
   it("keeps a weak subject below a usable one however sharp its focus", () => {

@@ -71,7 +71,7 @@ describe("reviewing by burst", () => {
 
   it("burst order falls back to peak", () => {
     // One frame the detector has not seen: the whole burst goes by sharpness,
-    // since a score out of 100 and a sharpness do not compare.
+    // the one look every frame has had.
     const burst = [
       photo("a", { score: sharp(300), subject: subject(95) }),
       photo("b", { score: sharp(900), subject: subject(20) }),
@@ -167,9 +167,11 @@ describe("reviewing by burst", () => {
     expect([review.scored, review.order, review.keep]).toEqual([false, ["a", "b", "c"], 1]);
 
     // The detector reaches the last frame: the same burst is not opened afresh.
+    // Now ranked by score and sharpness together: "a" is unusable (10), and
+    // "b" (80, sharper) passes "c" (95, an eighth of the sharpest or less).
     const later = burst.map((item) => (item.id === "a" ? { ...item, subject: subject(10) } : item));
     expect(opened(later).key).toBe(review.key);
-    expect(opened(later).order).toEqual(["c", "b", "a"]);
+    expect(opened(later).order).toEqual(["b", "c", "a"]);
     // Another burst, or this one with a frame more, is.
     expect(opened(later.slice(1)).key).not.toBe(review.key);
     expect(opened([]).order).toEqual([]);

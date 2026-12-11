@@ -49,6 +49,9 @@ pub struct Frame {
     /// Sharpness at the AF points the camera reports in focus
     /// (`analyze::focus`); `None` when the photo names none.
     pub focus: Option<f64>,
+    /// Where those AF points are: the box around them, as upright shares
+    /// of the frame (left, top, width, height).
+    pub focus_box: Option<[f32; 4]>,
 }
 
 /// Tiles are about this many proxy pixels on a side: 8 × 5 on a 3:2 frame.
@@ -140,6 +143,7 @@ pub fn measure_frame(image: &RgbImage) -> Option<Frame> {
     Some(Frame {
         crisp,
         focus: None,
+        focus_box: None,
         whole: variance(inner, sum, squares),
         peak,
         shadow_clip: gray.iter().filter(|value| **value <= 5.0).count() as f64 / count,
