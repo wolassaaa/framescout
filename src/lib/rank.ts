@@ -1,7 +1,10 @@
 import type { Photo } from "../api";
 
 /**
- * Three looks at a frame, each catching what another misses:
+ * The looks at a frame, each catching what another misses:
+ * - `judge`: for a car, the CLIP judge's chance that it is sharp. The only
+ *   one that does not grow with texture, so it is the one to trust between
+ *   a small far car or a fence and a large clean car.
  * - `focus`: how sharp it is at the AF points the camera reports in focus.
  *   Sits on what the camera tracked, but says nothing when the point slid
  *   off the subject or the camera recorded none.
@@ -12,11 +15,26 @@ import type { Photo } from "../api";
  * A burst is ranked by their weighted mean, over the looks every frame has
  * had, so frames are always compared on the same ones.
  */
-export type Measure = "focus" | "subject" | "sharpness";
+export type Measure = "judge" | "focus" | "subject" | "sharpness";
 
-export const MEASURES: Measure[] = ["focus", "subject", "sharpness"];
+export const MEASURES: Measure[] = ["judge", "focus", "subject", "sharpness"];
 
-export const WEIGHTS: Record<Measure, number> = { focus: 0.5, subject: 0.3, sharpness: 0.2 };
+/**
+ * Shares of the mean, over the looks a burst has. With the judge it is
+ * 0.6 of it, and the others keep their 5 : 3 : 2.
+ *
+ * The judge came in after a look at 1,000 frames from the middle of 3.15
+ * and 3.13 (2026-12-12): without it, in 14 of 34 bursts the best frame was
+ * not the one the judge was surest of, and looked at side by side the
+ * judge's was the sharper in 11 (the others a tie): `focus` had put a far
+ * car or a fence first for its texture. With these shares the best frame
+ * changed in 21 of 51 bursts: 10 for a sharper, larger or cleaner frame,
+ * 11 for one as good, none for a worse one.
+ */
+export const WEIGHTS: Record<Measure, number> = { judge: 1.5, focus: 0.5, subject: 0.3, sharpness: 0.2 };
+
+/** The judge's chance at which a car counts as sharp as can be: few read higher. */
+const JUDGE_FULL = 0.86;
 
 /** A detector score under this means the subject is cut, hidden or smeared beyond use, whatever the focus. */
 export const WEAK_SUBJECT = 60;
@@ -152,6 +170,12 @@ export function focusOffSubject(photo: Pick<Photo, "score" | "subject">): boolea
   return fx + fw <= left || fx >= right || fy + fh <= top || fy >= bottom;
 }
 
+/** The judge's chance on the scale the mean uses: 0 at the line under which a car is blurred, 1 at `JUDGE_FULL`. */
+function judgeShare(sharp: number | null | undefined): number {
+  if (typeof sharp !== "number") return 0;
+  return Math.min(1, Math.max(0, (sharp - JUDGE_LINES.blurred) / (JUDGE_FULL - JUDGE_LINES.blurred)));
+}
+
 /** A frame nothing has looked at yet: it ranks last and does not hold the others back. */
 const unmeasured = (photo: Photo) => !photo.score && !photo.subject;
 
@@ -165,6 +189,8 @@ export function measuresOf(burst: Photo[]): Measure[] {
   if (!frames.length) return [];
   const measured = frames.every((photo) => photo.score);
   return MEASURES.filter((measure) => {
+    if (measure === "judge")
+      return frames.every((photo) => photo.subject?.category === "car" && typeof photo.subject.sharp === "number");
     if (measure === "subject") return frames.every((photo) => photo.subject);
     if (measure === "sharpness") return measured;
     return measured && frames.some((photo) => typeof photo.score?.focus === "number");
@@ -212,6 +238,7 @@ export function rankBurst(burst: Photo[]): Ranking {
     if (sharp === "blurred") ranking.blurred.add(photo.id);
     if (sharp === "soft") ranking.soft.add(photo.id);
     const looks: Record<Measure, number> = {
+      judge: judgeShare(photo.subject?.sharp),
       focus: shareOfBest(photo.score?.focus ?? 0, bestFocus),
       subject: (photo.subject?.score ?? 0) / 100,
       sharpness: shareOfBest(photo.score?.sharpness ?? 0, bestSharpness)

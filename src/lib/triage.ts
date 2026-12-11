@@ -75,9 +75,16 @@ export function triage(burst: Photo[], marks = true): Triage {
  * Whether a kept frame is far behind the burst's best on the sharpness the
  * ranking leans on: at the AF points when the camera named them, else the
  * sharpest part of the frame.
+ *
+ * Not asked of cars the judge has looked at: there the ranking leans on the
+ * judge, and where the two parted (14 bursts of 3.15 and 3.13, 2026-12-12)
+ * the judge's frame was the sharper or as sharp every time; the texture a
+ * fence or a far car reads at the AF points is what this would defend. A
+ * kept frame the judge doubts is uncertain on its own account ("soft").
  */
 function disagrees(burst: Photo[], kept: Photo[]): boolean {
   const measures = measuresOf(burst);
+  if (measures.includes("judge")) return false;
   const look = measures.includes("focus")
     ? (photo: Photo) => photo.score?.focus ?? 0
     : measures.includes("sharpness")

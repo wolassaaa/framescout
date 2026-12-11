@@ -19,7 +19,7 @@ const frame = (subjectScore: number | null, focus: number | null, sharpness = 50
         : ({ category: "car", score: subjectScore, box: [0.4, 0.4, 0.2, 0.2], parts: [] } as Subject)
   }) as unknown as Photo;
 
-describe("ranking by three looks", () => {
+describe("ranking by the looks a burst has", () => {
   it("counts sharpness on a log scale against the burst's best", () => {
     expect(shareOfBest(800, 800)).toBe(1);
     expect(shareOfBest(100, 800)).toBe(0);
@@ -30,6 +30,20 @@ describe("ranking by three looks", () => {
   it("uses only the looks every frame has had", () => {
     expect(measuresOf([frame(100, 300), frame(90, null)])).toEqual(["focus", "subject", "sharpness"]);
     expect(measuresOf([frame(100, null), frame(null, null)])).toEqual(["sharpness"]);
+  });
+
+  it("counts the judge when every frame is a car it has looked at", () => {
+    const judged = (sharp: number, focus: number): Photo => {
+      const photo = frame(100, focus);
+      return { ...photo, subject: { ...photo.subject!, sharp, edge: 6 } } as Photo;
+    };
+    // A far car or a fence reads more texture at the AF points than a large clean car.
+    const [textured, clean] = [judged(0.6, 2000), judged(0.85, 400)];
+    expect(measuresOf([textured, clean])).toEqual(["judge", "focus", "subject", "sharpness"]);
+    const ranking = rankBurst([textured, clean]);
+    expect(ranking.value.get(clean.id)!).toBeGreaterThan(ranking.value.get(textured.id)!);
+    // One frame the judge has not seen, and the burst is ranked without it.
+    expect(measuresOf([textured, frame(100, 400)])).toEqual(["focus", "subject", "sharpness"]);
   });
 
   it("lets the focus break a tie the detector cannot", () => {
@@ -59,6 +73,15 @@ describe("the looks back each other up in triage", () => {
     // others outscore it elsewhere: the sharpest at the AF points is unusable (50).
     const burst = [frame(50, 3000), frame(100, 200), frame(100, 150)];
     expect(triage(burst)).toEqual({ clear: false, why: "disagree" });
+  });
+
+  it("does not hold more texture at the AF points against a car the judge is sure of", () => {
+    const judged = (sharp: number, focus: number): Photo => {
+      const photo = frame(100, focus);
+      return { ...photo, subject: { ...photo.subject!, sharp, edge: 6 } } as Photo;
+    };
+    const burst = [judged(0.6, 3000), judged(0.85, 300), judged(0.58, 2800)];
+    expect(triage(burst)).toEqual({ clear: true });
   });
 
   it("looks that agree leave the burst clear", () => {

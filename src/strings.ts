@@ -389,7 +389,7 @@ export const t = {
     progress: (done: number, total: number) => `分析主体 ${done.toLocaleString()} / ${total.toLocaleString()}`,
     failed: (reason: string) => `检测模型没能启动，连拍先按清晰度排序。（${reason}）`
   },
-  measures: { focus: "对焦点清晰度", subject: "主体评分", sharpness: "最清晰处" },
+  measures: { judge: "模型看车", focus: "对焦点清晰度", subject: "主体评分", sharpness: "最清晰处" },
   quality: {
     title: "清晰度速检",
     pending: "还在测量。缩略图生成时一起算，不用等。",
