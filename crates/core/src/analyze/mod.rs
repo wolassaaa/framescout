@@ -12,6 +12,7 @@ pub mod clip;
 #[cfg(feature = "detector")]
 pub mod detect;
 pub mod exposure;
+pub mod focus;
 #[cfg(feature = "gpu")]
 pub mod gpu;
 pub mod learn;
@@ -26,9 +27,10 @@ pub mod subject;
 use std::path::Path;
 
 use anyhow::{Context, Result};
-use image::DynamicImage;
+use image::{DynamicImage, RgbImage};
 use serde::Serialize;
 
+use crate::afpoints::Area;
 pub use policy::{judge, Judgement, Preset, Reason, Verdict, MOTORSPORT};
 pub use quality::{Frame, PROXY_LONG_EDGE};
 pub use subject::{Subject, SUBJECT_VERSION};
@@ -36,7 +38,8 @@ pub use subject::{Subject, SUBJECT_VERSION};
 /// Bumped whenever the measures change, so stored ones are taken again.
 /// Thresholds can change freely: verdicts are worked out when photos load.
 /// 2: `crisp` added, and the proxy made with the SIMD resize.
-pub const MEASURE_VERSION: u32 = 2;
+/// 3: `focus`, the sharpness at the camera's AF points.
+pub const MEASURE_VERSION: u32 = 3;
 
 /// One photo's quick-pass result, as the interface shows it.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -46,6 +49,8 @@ pub struct Score {
     pub sharpness: f64,
     /// Sharpness of the frame as a whole.
     pub whole: f64,
+    /// Sharpness where the camera focused; `None` when the photo names no AF point.
+    pub focus: Option<f64>,
     pub verdict: Verdict,
     pub reasons: Vec<Reason>,
 }
@@ -56,6 +61,7 @@ impl Score {
         Self {
             sharpness: frame.peak,
             whole: frame.whole,
+            focus: frame.focus,
             verdict: judgement.verdict,
             reasons: judgement.reasons,
         }
@@ -64,13 +70,31 @@ impl Score {
 
 /// Brings an oriented image to proxy size (never up) and measures it.
 pub fn measure(image: DynamicImage) -> Option<Frame> {
-    quality::measure_frame(&proxy(image).to_rgb8())
+    measure_at(image, &[])
+}
+
+/// Like [`measure`], and measures the sharpness at `focused`, the AF points
+/// in focus as upright shares of the image.
+pub fn measure_at(image: DynamicImage, focused: &[Area]) -> Option<Frame> {
+    measure_proxy(&proxy(image).to_rgb8(), focused)
+}
+
+/// Measures an image already at proxy size.
+pub fn measure_proxy(image: &RgbImage, focused: &[Area]) -> Option<Frame> {
+    let mut frame = quality::measure_frame(image)?;
+    frame.focus = focus::measure(image, focused);
+    Some(frame)
 }
 
 /// Measures the review preview at `preview` (an oriented JPEG in the cache).
 pub fn measure_preview(preview: &Path) -> Result<Frame> {
+    measure_preview_at(preview, &[])
+}
+
+/// Like [`measure_preview`], with the AF points in focus (see [`measure_at`]).
+pub fn measure_preview_at(preview: &Path, focused: &[Area]) -> Result<Frame> {
     let image = image::open(preview).with_context(|| format!("open {}", preview.display()))?;
-    measure(image).context("preview too small to measure")
+    measure_at(image, focused).context("preview too small to measure")
 }
 
 /// Fits an image into the proxy size the thresholds are tuned on, with the
@@ -100,6 +124,7 @@ mod tests {
             shadow_clip: 0.0,
             highlight_clip: 0.0,
             crisp: 0.0,
+            focus: None,
         };
         let score = Score::new(&frame, Some(0.001), &MOTORSPORT);
         assert_eq!(score.verdict, Verdict::Reject);

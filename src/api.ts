@@ -99,6 +99,8 @@ export interface Score {
   sharpness: number;
   /** Sharpness of the frame as a whole. */
   whole: number;
+  /** Sharpness at the AF points the camera reports in focus; null when the photo names none. */
+  focus?: number | null;
   verdict: Verdict;
   reasons: Reason[];
 }

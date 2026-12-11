@@ -4,6 +4,7 @@
 //! card import ([`ingest`]) only adds new files and never replaces one; the
 //! card itself is only read.
 
+pub mod afpoints;
 pub mod analyze;
 pub mod bursts;
 pub mod derive;

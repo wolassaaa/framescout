@@ -139,6 +139,11 @@ fn run(
     // Orient once, then shrink step by step from the largest output down,
     // measuring when the chain passes the proxy size.
     let mut image = apply_orientation(decode_scaled(source, decode_edge)?, orientation);
+    let focused = if measure {
+        crate::afpoints::in_focus_upright(source, orientation)
+    } else {
+        Vec::new()
+    };
     if measure {
         image = fit_long_edge(image, preview_edge);
     }
@@ -146,13 +151,13 @@ fn run(
     for (destination, kind) in ordered {
         if measure && frame.is_none() && kind.long_edge() < PROXY_LONG_EDGE {
             image = fit_long_edge(image, PROXY_LONG_EDGE);
-            frame = analyze::quality::measure_frame(&image.to_rgb8());
+            frame = analyze::measure_proxy(&image.to_rgb8(), &focused);
         }
         image = fit_long_edge(image, kind.long_edge());
         write_jpeg(&image, destination, kind)?;
     }
     if measure && frame.is_none() {
-        frame = analyze::measure(image);
+        frame = analyze::measure_at(image, &focused);
     }
     Ok(frame)
 }

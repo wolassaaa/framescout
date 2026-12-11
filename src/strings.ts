@@ -286,7 +286,7 @@ export const t = {
     decided: (count: number) => `已定 ${count.toLocaleString()} 组`,
     keeping: (size: number, kept: number) => `这组 ${size} 张，留 ${kept} 张`,
     single: (kept: boolean) => (kept ? "单张，留" : "单张，淘汰"),
-    by: { subject: "按主体评分排序", sharpness: "按清晰度排序" },
+    by: { focus: "按对焦点清晰度排序", subject: "按主体评分排序", sharpness: "按清晰度排序" },
     keep: "留",
     reject: "淘汰",
     byHand: "手动定的",
@@ -369,6 +369,8 @@ export const t = {
     title: "清晰度速检",
     pending: "还在测量。缩略图生成时一起算，不用等。",
     sharpness: "最清晰处",
+    focus: "对焦点",
+    noFocus: "相机没有记下合焦的对焦点（不是佳能，或没对上焦）",
     whole: "整幅",
     sharpest: "本组连拍里最清晰的一张",
     ofBest: (share: number) => `是本组最清晰那张的 ${share}%`,
@@ -384,12 +386,12 @@ export const t = {
     hint: "只是建议，照片怎么处理由你按 P / X 决定。保留过的照片不再提示。",
     badge: { review: "存疑" },
     pick: { best: "最佳", second: "次佳", drop: "淘汰" },
-    pickWhy: (pick: "best" | "second" | "drop", rank: number, size: number, basis: "subject" | "sharpness" | "quick") =>
+    pickWhy: (pick: "best" | "second" | "drop", rank: number, size: number, basis: "focus" | "subject" | "sharpness" | "quick") =>
       basis === "quick"
         ? "清晰度速检判为废片，建议淘汰"
         : size === 1
           ? "单张，没有同组可比"
-          : `同组 ${size} 张里排第 ${rank + 1}（按${basis === "subject" ? "主体评分" : "清晰度"}）` +
+          : `同组 ${size} 张里排第 ${rank + 1}（按${basis === "focus" ? "对焦点清晰度" : basis === "subject" ? "主体评分" : "清晰度"}）` +
             (pick === "drop" ? "，排在要留的几张之后，建议淘汰" : pick === "best" ? "，组内最佳" : "，建议一起留"),
     measured: (done: number, total: number) => `清晰度 ${done.toLocaleString()} / ${total.toLocaleString()}`
   },

@@ -1,5 +1,5 @@
 import type { Photo } from "../api";
-import { burstsOf, burstScores, defaultKeep, ranked } from "./burstReview";
+import { basisOf, burstsOf, burstScores, defaultKeep, ranked, type Basis } from "./burstReview";
 import { suggestionStands } from "./sharpness";
 
 /**
@@ -17,7 +17,7 @@ export interface Suggestion {
   rank: number;
   size: number;
   /** What the burst is ranked by, or `quick` when the quick pass turned the frame down. */
-  basis: "subject" | "sharpness" | "quick";
+  basis: Basis | "quick";
 }
 
 /** A tag for every frame that has a measure; frames not measured yet have none. */
@@ -25,17 +25,19 @@ export function suggestions(photos: Photo[]): Map<string, Suggestion> {
   const result = new Map<string, Suggestion>();
   for (const burst of burstsOf(photos)) {
     const scores = burstScores(burst);
-    const bySubject = burst.every((photo) => photo.subject);
+    const basis = basisOf(burst);
     const keep = defaultKeep(burst.length);
     ranked(burst, scores).forEach((photo, rank) => {
-      if ((scores.get(photo.id) ?? -1) < 0) return;
+      // A frame the camera found no focus for still gets a tag (it ranks last); an unmeasured one does not.
+      const measured = (scores.get(photo.id) ?? -1) >= 0 || (basis === "focus" && photo.score);
+      if (!measured) return;
       const size = burst.length;
       if (photo.score?.verdict === "reject") {
         result.set(photo.id, { pick: "drop", rank, size, basis: "quick" });
         return;
       }
       const pick: Pick = rank === 0 ? "best" : rank < keep ? "second" : "drop";
-      result.set(photo.id, { pick, rank, size, basis: bySubject ? "subject" : "sharpness" });
+      result.set(photo.id, { pick, rank, size, basis });
     });
   }
   return result;

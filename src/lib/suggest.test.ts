@@ -35,8 +35,14 @@ const photo = (patch: Partial<Photo> = {}): Photo => ({
 });
 
 const subject = (score: number) => ({ category: "car" as const, score, box: null, parts: [] });
-const quick = (sharpness: number, verdict: Score["verdict"] = "keep"): Score =>
-  ({ sharpness, whole: sharpness, verdict, reasons: [] });
+const quick = (sharpness: number, verdict: Score["verdict"] = "keep", focus: number | null = null): Score =>
+  ({ sharpness, whole: sharpness, focus, verdict, reasons: [] });
+
+/** One burst where the detector tied every frame and the camera reported where it focused. */
+const focused = (entries: Array<[score: number, focus: number | null]>) =>
+  entries.map(([score, focus]) =>
+    photo({ burstSize: entries.length, subject: subject(score), score: quick(500, "keep", focus) })
+  );
 
 /** One burst scored by the detector, frames in capture order. */
 const burst = (scores: number[], index = 0) =>
@@ -95,5 +101,34 @@ describe("suggestions", () => {
     expect(shown).toEqual([frames[1].id, frames[2].id]);
     const best = visibleItems(frames, { ...defaultFilters, pick: "best" }).map((item) => item.photo.id);
     expect(best).toEqual([frames[0].id, frames[3].id]);
+  });
+
+  it("ranks by the sharpness where the camera focused, not the tied detector scores", () => {
+    const frames = focused([
+      [100, 300],
+      [100, 1600],
+      [100, 900]
+    ]);
+    const picks = suggestions(frames);
+    expect(frames.map((frame) => picks.get(frame.id)?.pick)).toEqual(["drop", "best", "drop"]);
+    expect(picks.get(frames[1].id)?.basis).toBe("focus");
+  });
+
+  it("keeps a weak subject below a usable one however sharp its focus", () => {
+    const frames = focused([
+      [40, 5000],
+      [90, 200]
+    ]);
+    expect(suggestions(frames).get(frames[1].id)?.pick).toBe("best");
+  });
+
+  it("drops a measured frame the camera found no focus for", () => {
+    const frames = focused([
+      [100, null],
+      [100, 400]
+    ]);
+    const picks = suggestions(frames);
+    expect(picks.get(frames[0].id)).toMatchObject({ pick: "drop", rank: 1 });
+    expect(picks.get(frames[1].id)?.pick).toBe("best");
   });
 });

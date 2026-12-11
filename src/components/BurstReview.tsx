@@ -8,6 +8,7 @@ import {
   outcome,
   reviewAction,
   standing,
+  type Basis,
   type Manual,
   type Opened
 } from "../lib/burstReview";
@@ -36,6 +37,12 @@ interface BurstReviewProps {
   onClose: (photoId: string | null) => void;
   /** To the clear bursts on one sheet. */
   onSweep: () => void;
+}
+
+/** The number a frame is ranked by, as the list shows it. */
+function measureShown(photo: Photo, basis: Basis): string {
+  const value = basis === "focus" ? photo.score?.focus : basis === "subject" ? photo.subject?.score : photo.score?.sharpness;
+  return typeof value === "number" ? Math.round(value).toLocaleString() : "–";
 }
 
 /**
@@ -77,7 +84,7 @@ export function BurstReview({
   const [focusId, setFocusId] = useState<string | null>(startAt);
   const [mode, setMode] = useState<PictureMode>("subject");
 
-  const { keep, scored } = review;
+  const { keep, basis } = review;
   const order = useMemo(() => {
     const byId = new Map(burst.map((photo) => [photo.id, photo]));
     return review.order.flatMap((id) => byId.get(id) ?? []);
@@ -209,7 +216,7 @@ export function BurstReview({
         <span className="review-position mono">{t.review.position(at + 1, bursts.length)}</span>
         <span className="faint">{t.review.decided(bursts.filter(decided).length)}</span>
         <span className="review-keeping">{order.length > 1 ? t.review.keeping(order.length, kept) : t.review.single(kept > 0)}</span>
-        <span className="faint">{scored ? t.review.by.subject : t.review.by.sharpness}</span>
+        <span className="faint">{t.review.by[basis]}</span>
         {burst.length > 1 && <span className={doubt ? "review-doubt" : "faint"}>{doubt ?? t.review.clear}</span>}
       </header>
       <div className="review-body">
@@ -251,7 +258,7 @@ export function BurstReview({
                 {isReady(photo.id) ? <img src={fileUrl(photo.thumbPath)} alt="" draggable={false} /> : <span className="review-blank" />}
                 <span className="review-rank mono">{rank + 1}</span>
                 <span className="review-score mono">
-                  {scored ? photo.subject?.score : photo.score ? Math.round(photo.score.sharpness).toLocaleString() : "–"}
+                  {measureShown(photo, basis)}
                 </span>
                 <span className="review-way">
                   {way === "keep" ? t.review.keep : t.review.reject}

@@ -24,16 +24,43 @@ export function burstsOf(photos: Photo[]): Photo[][] {
   return bursts;
 }
 
+/** A detector score under this means the subject is cut, hidden or smeared beyond use, whatever the focus. */
+export const WEAK_SUBJECT = 60;
+
+/** Above any sharpness at the AF points, so a usable subject always ranks above a weak one. */
+const USABLE = 1e7;
+
+/** What a burst is ranked by: see [`burstScores`]. */
+export type Basis = "focus" | "subject" | "sharpness";
+
+export function basisOf(burst: Photo[]): Basis {
+  if (burst.some((photo) => typeof photo.score?.focus === "number")) return "focus";
+  return burst.length > 0 && burst.every((photo) => photo.subject) ? "subject" : "sharpness";
+}
+
 /**
- * What each frame of a burst is ranked by: the detector's score when it has
- * looked at every frame, otherwise the quick pass's sharpness. The two do
- * not compare, so a burst is never ranked by a mix. A frame without a
- * measure ranks below every measured one.
+ * What each frame of a burst is ranked by. When the camera says where it
+ * focused, the sharpness there: the detector's scores bunch at the top
+ * (most bursts tie for first) and the frame's sharpest part is often the
+ * background, while the AF points sit on what the camera tracked. A frame
+ * the detector scores under `WEAK_SUBJECT` ranks below the usable ones.
+ * Without AF points, the detector's score when it has looked at every
+ * frame, otherwise the quick pass's sharpness. The measures do not compare,
+ * so a burst is never ranked by a mix. A frame without a measure ranks
+ * below every measured one.
  */
 export function burstScores(burst: Photo[]): Map<string, number> {
-  const scored = burst.every((photo) => photo.subject);
+  const basis = basisOf(burst);
   return new Map(
-    burst.map((photo) => [photo.id, scored ? (photo.subject?.score ?? -1) : (photo.score?.sharpness ?? -1)])
+    burst.map((photo) => {
+      if (basis === "focus") {
+        const focus = photo.score?.focus;
+        if (typeof focus !== "number") return [photo.id, -1];
+        const weak = photo.subject !== null && photo.subject !== undefined && photo.subject.score < WEAK_SUBJECT;
+        return [photo.id, (weak ? 0 : USABLE) + focus];
+      }
+      return [photo.id, basis === "subject" ? (photo.subject?.score ?? -1) : (photo.score?.sharpness ?? -1)];
+    })
   );
 }
 
@@ -92,8 +119,10 @@ export interface Opened {
   key: string;
   /** The frames' ids, best first. Settled here: scores that arrive later do not move a frame under the user's eyes. */
   order: string[];
-  /** Whether the order is by the detector's score (else by the quick pass's sharpness). */
+  /** Whether the detector had looked at every frame: what the clear bursts are judged on. */
   scored: boolean;
+  /** What the order is by. */
+  basis: Basis;
   /** How many frames are preselected. */
   keep: number;
 }
@@ -103,6 +132,7 @@ export function opened(burst: Photo[]): Opened {
     key: `${burst[0]?.id ?? ""}:${burst.length}`,
     order: ranked(burst, burstScores(burst)).map((photo) => photo.id),
     scored: burst.length > 0 && burst.every((photo) => photo.subject),
+    basis: basisOf(burst),
     keep: defaultKeep(burst.length)
   };
 }

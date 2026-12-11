@@ -105,6 +105,11 @@ export function Inspector({ photo, best, subjectModel, flips, onResetFlips, onCl
                 {Math.round(score.whole).toLocaleString()}
               </span>
             </p>
+            <p className="faint">
+              {typeof score.focus === "number"
+                ? `${t.quality.focus} ${Math.round(score.focus).toLocaleString()}`
+                : t.quality.noFocus}
+            </p>
             {best && (
               <p className="faint">{best.id === photo.id ? t.quality.sharpest : t.quality.ofBest(share ?? 0)}</p>
             )}

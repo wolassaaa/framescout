@@ -133,6 +133,11 @@ CREATE TABLE subjects (
     parts      TEXT NOT NULL
 );
 "#,
+    // Sharpness at the AF points the camera reports in focus (measure
+    // version 3); NULL when the photo names none.
+    r#"
+ALTER TABLE measures ADD COLUMN focus REAL;
+"#,
 ];
 
 /// Colour labels, matching Lightroom's names so they can be written to XMP.
@@ -688,7 +693,7 @@ impl Library {
             .db()
             .query_row(
                 "SELECT p.jpeg_path, p.derive_key, p.orientation, p.exposure_time,
-                        m.peak, m.whole, m.shadow_clip, m.highlight_clip, m.crisp
+                        m.peak, m.whole, m.shadow_clip, m.highlight_clip, m.crisp, m.focus
                  FROM photos p LEFT JOIN measures m ON m.photo_id = p.id
                     AND m.derive_key = p.derive_key AND m.version = ?2
                  WHERE p.id = ?1",
@@ -701,6 +706,7 @@ impl Library {
                             shadow_clip: row.get(6)?,
                             highlight_clip: row.get(7)?,
                             crisp: row.get(8)?,
+                            focus: row.get(9)?,
                         }),
                         None => None,
                     };
@@ -729,17 +735,18 @@ impl Library {
             }
             None => {
                 let frame = if missing.is_empty() && preview.exists() {
-                    analyze::measure_preview(&preview)?
+                    let focused = crate::afpoints::in_focus_upright(source, orientation);
+                    analyze::measure_preview_at(&preview, &focused)?
                 } else {
                     derive::generate_and_measure(source, &missing, orientation)?
                 };
                 self.db().execute(
-                    "INSERT INTO measures (photo_id, derive_key, version, peak, whole, shadow_clip, highlight_clip, crisp)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                    "INSERT INTO measures (photo_id, derive_key, version, peak, whole, shadow_clip, highlight_clip, crisp, focus)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
                      ON CONFLICT(photo_id) DO UPDATE SET derive_key = excluded.derive_key,
                         version = excluded.version, peak = excluded.peak, whole = excluded.whole,
                         shadow_clip = excluded.shadow_clip, highlight_clip = excluded.highlight_clip,
-                        crisp = excluded.crisp",
+                        crisp = excluded.crisp, focus = excluded.focus",
                     params![
                         photo_id,
                         derive_key,
@@ -748,7 +755,8 @@ impl Library {
                         frame.whole,
                         frame.shadow_clip,
                         frame.highlight_clip,
-                        frame.crisp
+                        frame.crisp,
+                        frame.focus
                     ],
                 )?;
                 frame
@@ -802,7 +810,7 @@ const DB_BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 const PHOTOS_SELECT: &str = "SELECT photos.id, shoot_id, jpeg_path, raw_path, file_size, photos.derive_key, captured_at, camera, lens,
                     focal_length, exposure_time, aperture, iso, width, height, orientation,
                     flag, rating, color, m.peak, m.whole, m.shadow_clip, m.highlight_clip, m.crisp,
-                    s.category, s.score, s.box_x, s.box_y, s.box_w, s.box_h, s.parts
+                    s.category, s.score, s.box_x, s.box_y, s.box_w, s.box_h, s.parts, m.focus
              FROM photos
              LEFT JOIN measures m ON m.photo_id = photos.id
                 AND m.derive_key = photos.derive_key AND m.version = ?2
@@ -824,6 +832,7 @@ fn photo_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<(Photo, String)> 
             shadow_clip: row.get(21)?,
             highlight_clip: row.get(22)?,
             crisp: row.get(23)?,
+            focus: row.get(31)?,
         }),
         None => None,
     };

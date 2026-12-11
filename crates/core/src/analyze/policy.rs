@@ -131,6 +131,7 @@ mod tests {
             shadow_clip: 0.01,
             highlight_clip: 0.01,
             crisp: 5000.0,
+            focus: None,
         }
     }
 
@@ -199,6 +200,7 @@ mod tests {
     fn a_pan_that_smeared_the_car_is_asked_about_never_rejected() {
         let smeared = Frame {
             crisp: 150.0,
+            focus: None,
             ..frame(300.0)
         };
         assert_eq!(
@@ -212,6 +214,7 @@ mod tests {
         // Nothing sharp at all already says it.
         let blurred = Frame {
             crisp: 10.0,
+            focus: None,
             ..frame(5.0)
         };
         assert_eq!(
