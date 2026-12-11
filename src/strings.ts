@@ -103,6 +103,8 @@ export const t = {
       reject: "只看建议淘汰的"
     },
     qualityCount: (count: number) => ` (${count.toLocaleString()})`,
+    pickTitle: "按评分给每张打的建议标签。只是建议：筛出来后按 P / X 才算数，Ctrl+A 可全选当前看到的。",
+    pick: { all: "建议：全部", best: "最佳", second: "次佳", drop: "建议淘汰" },
     order: { time: "按时间", "soft-first": "最糊的在前", "sharp-first": "最清晰的在前" },
     stack: "叠放连拍",
     autoAdvance: "标记后下一张",
@@ -380,7 +382,15 @@ export const t = {
       "panning-protected": "慢门（可能是追焦），偏软不算问题，不会建议淘汰"
     } as Record<string, string>,
     hint: "只是建议，照片怎么处理由你按 P / X 决定。保留过的照片不再提示。",
-    badge: { review: "存疑", reject: "失焦", sharpest: "最清晰" },
+    badge: { review: "存疑" },
+    pick: { best: "最佳", second: "次佳", drop: "淘汰" },
+    pickWhy: (pick: "best" | "second" | "drop", rank: number, size: number, basis: "subject" | "sharpness" | "quick") =>
+      basis === "quick"
+        ? "清晰度速检判为废片，建议淘汰"
+        : size === 1
+          ? "单张，没有同组可比"
+          : `同组 ${size} 张里排第 ${rank + 1}（按${basis === "subject" ? "主体评分" : "清晰度"}）` +
+            (pick === "drop" ? "，排在要留的几张之后，建议淘汰" : pick === "best" ? "，组内最佳" : "，建议一起留"),
     measured: (done: number, total: number) => `清晰度 ${done.toLocaleString()} / ${total.toLocaleString()}`
   },
   error: "出错了",

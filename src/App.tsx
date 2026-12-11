@@ -54,6 +54,7 @@ import {
 import { moveCursor, type NavKey, type View } from "./lib/navigation";
 import { saveQueue, type SaveQueue } from "./lib/saves";
 import { sharpestInBursts } from "./lib/sharpness";
+import { pickCounts, suggestions } from "./lib/suggest";
 import { emptyFlipLog, flipTracker, parseFlipLog, parseFlipMark, summarize, type FlipLog, type FlipTracker } from "./lib/timing";
 import { warmFrames, type WarmFrames } from "./lib/warm";
 import { t } from "./strings";
@@ -174,11 +175,12 @@ export function App() {
   });
 
   const photos = useMemo(() => current?.photos ?? [], [current]);
-  const items = useMemo(() => visibleItems(photos, filters), [photos, filters]);
+  const picks = useMemo(() => suggestions(photos), [photos]);
+  const items = useMemo(() => visibleItems(photos, filters, picks), [photos, filters, picks]);
   const counts = useMemo(() => flagCounts(photos), [photos]);
   const quality = useMemo(() => qualityCounts(photos), [photos]);
   const burstBest = useMemo(() => sharpestInBursts(photos), [photos]);
-  const sharpest = useMemo(() => new Set([...burstBest.values()].map((best) => best.id)), [burstBest]);
+  const pickTotals = useMemo(() => pickCounts(photos, picks), [photos, picks]);
   const cameras = useMemo(() => distinct(photos, "camera"), [photos]);
   const lenses = useMemo(() => distinct(photos, "lens"), [photos]);
   const photoById = useMemo(() => new Map(photos.map((item) => [item.id, item])), [photos]);
@@ -678,7 +680,7 @@ export function App() {
       label = t.compare.selected(ids.length);
     } else {
       const unstacked = { ...filters, stack: false };
-      ids = photos.filter((item) => item.burst === photo.burst && matches(item, unstacked)).map((item) => item.id);
+      ids = photos.filter((item) => item.burst === photo.burst && matches(item, unstacked, picks)).map((item) => item.id);
       label = t.compare.burst(ids.length);
     }
     if (ids.length < 2) {
@@ -687,7 +689,7 @@ export function App() {
     }
     setCompare({ ids, focus: Math.max(0, ids.indexOf(photo.id)), label, returnTo: view });
     setZoomed(false);
-  }, [photo, selection, photos, filters, flash, view]);
+  }, [photo, selection, photos, filters, picks, flash, view]);
 
   const closeCompare = useCallback(
     (openLoupe = false) => {
@@ -945,6 +947,7 @@ export function App() {
             filters={filters}
             counts={counts}
             quality={quality}
+            picks={pickTotals}
             shown={items.length}
             cameras={cameras}
             lenses={lenses}
@@ -1021,7 +1024,7 @@ export function App() {
                 selection={selection}
                 cellSize={cellSize}
                 isReady={isReady}
-                sharpest={sharpest}
+                picks={picks}
                 onSelect={select}
                 onOpen={(index) => {
                   setCursor(index);

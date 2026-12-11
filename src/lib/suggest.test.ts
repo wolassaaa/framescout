@@ -1,0 +1,99 @@
+import { describe, expect, it } from "vitest";
+import type { Photo, Score } from "../api";
+import { defaultFilters, visibleItems } from "./filters";
+import { pickCounts, pickOf, suggestions } from "./suggest";
+
+let serial = 0;
+const photo = (patch: Partial<Photo> = {}): Photo => ({
+  id: `p${serial++}`,
+  shootId: "s",
+  fileName: "x.JPG",
+  jpegPath: "/x.JPG",
+  rawPath: null,
+  fileSize: 1000,
+  thumbPath: "",
+  previewPath: "",
+  thumbReady: true,
+  flag: 0,
+  rating: 0,
+  color: null,
+  burst: 0,
+  burstSize: 1,
+  capturedAt: null,
+  camera: "R5",
+  lens: null,
+  focalLength: null,
+  exposureTime: null,
+  aperture: null,
+  iso: null,
+  width: null,
+  height: null,
+  orientation: 1,
+  score: null,
+  subject: null,
+  ...patch
+});
+
+const subject = (score: number) => ({ category: "car" as const, score, box: null, parts: [] });
+const quick = (sharpness: number, verdict: Score["verdict"] = "keep"): Score =>
+  ({ sharpness, whole: sharpness, verdict, reasons: [] });
+
+/** One burst scored by the detector, frames in capture order. */
+const burst = (scores: number[], index = 0) =>
+  scores.map((score) => photo({ burst: index, burstSize: scores.length, subject: subject(score) }));
+
+describe("suggestions", () => {
+  it("tags the best frame, the others the burst keeps, and the rest to drop", () => {
+    const frames = burst([70, 95, 90, 60, 85, 50, 40]);
+    const picks = suggestions(frames);
+    expect(frames.map((frame) => picks.get(frame.id)?.pick)).toEqual([
+      "drop",
+      "best",
+      "second",
+      "drop",
+      "drop",
+      "drop",
+      "drop"
+    ]);
+    expect(picks.get(frames[2].id)).toMatchObject({ rank: 1, size: 7, basis: "subject" });
+  });
+
+  it("ranks by sharpness while the detector has not looked at every frame", () => {
+    const frames = [
+      photo({ burstSize: 2, score: quick(10), subject: subject(99) }),
+      photo({ burstSize: 2, score: quick(30) })
+    ];
+    const picks = suggestions(frames);
+    expect(picks.get(frames[1].id)).toMatchObject({ pick: "best", basis: "sharpness" });
+    expect(picks.get(frames[0].id)?.pick).toBe("drop");
+  });
+
+  it("leaves frames with no measure untagged", () => {
+    const frames = [photo({ burstSize: 2, score: quick(10) }), photo({ burstSize: 2 })];
+    const picks = suggestions(frames);
+    expect(picks.get(frames[0].id)?.pick).toBe("best");
+    expect(picks.has(frames[1].id)).toBe(false);
+  });
+
+  it("drops a frame the quick pass turns down, even alone", () => {
+    const [alone] = [photo({ score: quick(2, "reject") })];
+    expect(suggestions([alone]).get(alone.id)).toMatchObject({ pick: "drop", basis: "quick" });
+  });
+
+  it("stops counting a frame kept by hand as one to drop", () => {
+    const frames = burst([90, 80]);
+    frames[1] = { ...frames[1], flag: 1 };
+    const picks = suggestions(frames);
+    expect(pickOf(frames[1], picks)).toBeNull();
+    expect(pickCounts(frames, picks)).toEqual({ best: 1, second: 0, drop: 0 });
+  });
+
+  it("filters the shoot down to one tag, and rejecting keeps a frame there", () => {
+    const frames = [...burst([90, 80, 70], 0), ...burst([50], 1)];
+    frames[2] = { ...frames[2], flag: -1 };
+    const shown = visibleItems(frames, { ...defaultFilters, pick: "drop" }).map((item) => item.photo.id);
+    expect(shown).toEqual([frames[1].id, frames[2].id]);
+    const best = visibleItems(frames, { ...defaultFilters, pick: "best" }).map((item) => item.photo.id);
+    expect(best).toEqual([frames[0].id, frames[3].id]);
+  });
+});

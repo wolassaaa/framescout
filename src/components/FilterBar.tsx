@@ -4,11 +4,13 @@ import type {
   FlagFilter,
   IsoFilter,
   Order,
+  PickFilter,
   QualityCounts,
   QualityFilter,
   ShutterFilter
 } from "../lib/filters";
 import { COLORS } from "../lib/marks";
+import type { PickCounts } from "../lib/suggest";
 import { t } from "../strings";
 
 interface FilterBarProps {
@@ -16,6 +18,8 @@ interface FilterBarProps {
   counts: FlagCounts;
   /** The quick pass's progress and suggestions; its controls appear once photos are measured. */
   quality: QualityCounts;
+  /** How many frames carry each of the scorer's tags; the tags appear once any does. */
+  picks: PickCounts;
   shown: number;
   cameras: string[];
   lenses: string[];
@@ -29,6 +33,7 @@ interface FilterBarProps {
 }
 
 const FLAGS: FlagFilter[] = ["all", "unflagged", "kept", "rejected"];
+const PICKS: PickFilter[] = ["all", "best", "second", "drop"];
 
 /** Culling filters: decision, stars, colour, camera facts, the quick sharpness pass, burst stacking. */
 export function FilterBar(props: FilterBarProps) {
@@ -51,6 +56,23 @@ export function FilterBar(props: FilterBarProps) {
           </button>
         ))}
       </div>
+
+      {props.picks.best + props.picks.second + props.picks.drop > 0 && (
+        <div className="flag-tabs pick-tabs" role="tablist" title={t.filters.pickTitle}>
+          {PICKS.map((pick) => (
+            <button
+              key={pick}
+              role="tab"
+              className={`flag-tab is-pick-${pick}`}
+              aria-selected={filters.pick === pick}
+              onClick={() => set("pick", pick)}
+            >
+              {t.filters.pick[pick]}
+              {pick !== "all" && <span className="mono">{props.picks[pick].toLocaleString()}</span>}
+            </button>
+          ))}
+        </div>
+      )}
 
       <div className="star-filter" title={t.filters.stars}>
         {[1, 2, 3, 4, 5].map((stars) => (

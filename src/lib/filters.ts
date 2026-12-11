@@ -1,11 +1,14 @@
 import type { Photo } from "../api";
 import type { ColorLabel } from "./marks";
 import { suggestionStands } from "./sharpness";
+import { pickOf, suggestions, type Pick, type Suggestion } from "./suggest";
 
 export type FlagFilter = "all" | "unflagged" | "kept" | "rejected";
 export type ShutterFilter = "all" | "fast" | "mid" | "slow";
 export type IsoFilter = "all" | "low" | "mid" | "high";
 /** What the quick sharpness pass suggests: hide the frames it would reject, or show only those it questions. */
+/** The scorer's tag: the best of each burst, the others it would keep, the ones it would drop. */
+export type PickFilter = "all" | Pick;
 export type QualityFilter = "all" | "hide-reject" | "review" | "reject";
 /** Capture order, or by the sharpness of the sharpest part of the frame. */
 export type Order = "time" | "soft-first" | "sharp-first";
@@ -20,6 +23,7 @@ export interface Filters {
   shutter: ShutterFilter;
   iso: IsoFilter;
   quality: QualityFilter;
+  pick: PickFilter;
   order: Order;
   /** Show one frame per burst. */
   stack: boolean;
@@ -34,6 +38,7 @@ export const defaultFilters: Filters = {
   shutter: "all",
   iso: "all",
   quality: "all",
+  pick: "all",
   order: "time",
   stack: false
 };
@@ -62,7 +67,7 @@ function matchesQuality(photo: Photo, quality: QualityFilter): boolean {
   return verdict === "reject";
 }
 
-export function matches(photo: Photo, filters: Filters): boolean {
+export function matches(photo: Photo, filters: Filters, picks: Map<string, Suggestion> = new Map()): boolean {
   if (filters.flag === "unflagged" && photo.flag !== 0) return false;
   if (filters.flag === "kept" && photo.flag !== 1) return false;
   if (filters.flag === "rejected" && photo.flag !== -1) return false;
@@ -73,6 +78,7 @@ export function matches(photo: Photo, filters: Filters): boolean {
   if (filters.shutter !== "all" && shutterBucket(photo.exposureTime) !== filters.shutter) return false;
   if (filters.iso !== "all" && isoBucket(photo.iso) !== filters.iso) return false;
   if (!matchesQuality(photo, filters.quality)) return false;
+  if (filters.pick !== "all" && pickOf(photo, picks) !== filters.pick) return false;
   return true;
 }
 
@@ -84,7 +90,8 @@ export const isFiltering = (filters: Filters) =>
   filters.lens !== null ||
   filters.shutter !== "all" ||
   filters.iso !== "all" ||
-  filters.quality !== "all";
+  filters.quality !== "all" ||
+  filters.pick !== "all";
 
 /** A photo as shown: its frame number in the shoot and, when stacked, how many frames it stands for. */
 export interface VisibleItem {
@@ -125,8 +132,12 @@ function sortBySharpness(items: VisibleItem[], order: Order): VisibleItem[] {
   });
 }
 
-export function visibleItems(photos: Photo[], filters: Filters): VisibleItem[] {
-  const shown = photos.map((photo, frame) => ({ photo, frame })).filter(({ photo }) => matches(photo, filters));
+export function visibleItems(
+  photos: Photo[],
+  filters: Filters,
+  picks: Map<string, Suggestion> = suggestions(photos)
+): VisibleItem[] {
+  const shown = photos.map((photo, frame) => ({ photo, frame })).filter(({ photo }) => matches(photo, filters, picks));
   if (!filters.stack) return sortBySharpness(shown.map((item) => ({ ...item, stack: 0 })), filters.order);
   const items: VisibleItem[] = [];
   let group: Array<{ photo: Photo; frame: number }> = [];

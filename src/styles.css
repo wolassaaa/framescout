@@ -1329,16 +1329,20 @@ kbd {
   pointer-events: auto;
 }
 
-.quality-badge.is-reject {
-  color: var(--label-red);
-}
-
 .quality-badge.is-review {
   color: var(--caution);
 }
 
-.quality-badge.is-sharpest {
+.quality-badge.is-pick-best {
   color: var(--safe);
+}
+
+.quality-badge.is-pick-second {
+  color: var(--paper-dim);
+}
+
+.quality-badge.is-pick-drop {
+  color: var(--label-red);
 }
 
 .mark-summary {
@@ -1441,6 +1445,19 @@ kbd {
 
 .flag-tab.is-rejected[aria-selected="true"] .mono {
   color: var(--pencil);
+}
+
+.pick-tabs {
+  padding-left: 10px;
+  border-left: 1px solid var(--carbon-3);
+}
+
+.flag-tab.is-pick-best[aria-selected="true"] .mono {
+  color: var(--safe);
+}
+
+.flag-tab.is-pick-drop[aria-selected="true"] .mono {
+  color: var(--label-red);
 }
 
 .star-filter {

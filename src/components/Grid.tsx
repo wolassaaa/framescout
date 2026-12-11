@@ -4,6 +4,7 @@ import { formatClock, frameNumber, rawExtension } from "../lib/format";
 import type { VisibleItem } from "../lib/filters";
 import { gridLayout, type GridShape } from "../lib/navigation";
 import { suggestionStands } from "../lib/sharpness";
+import { pickOf, type Suggestion } from "../lib/suggest";
 import { t } from "../strings";
 import { ColorDot, markClasses, Stars, Strike, Tick } from "./MarkGlyphs";
 
@@ -18,8 +19,8 @@ interface GridProps {
   selection: Set<string>;
   cellSize: number;
   isReady: (photoId: string) => boolean;
-  /** The sharpest frame of each burst, by photo id. */
-  sharpest: Set<string>;
+  /** The scorer's tag for each frame. */
+  picks: Map<string, Suggestion>;
   onSelect: (index: number, intent: PointerIntent) => void;
   onOpen: (index: number) => void;
   onLayout: (columns: number, pageRows: number) => void;
@@ -28,31 +29,35 @@ interface GridProps {
 const PADDING = 28;
 
 /**
- * The quick pass's word on a frame: the sharpest of its burst, or a frame
- * it questions. Nothing on a frame the person has kept.
+ * The scorer's tag on a frame (best of its burst, one to keep with it, one
+ * to drop), else the quick pass's doubt. No drop tag on a frame the person
+ * has kept.
  */
-function QualityBadge({ photo, sharpest }: { photo: Photo; sharpest: boolean }) {
+function QualityBadge({ photo, picks }: { photo: Photo; picks: Map<string, Suggestion> }) {
   const score = photo.score;
-  if (!score) return null;
-  const reasons = score.reasons.map((reason) => t.quality.reasons[reason]).join(t.listJoin);
-  const title = `${t.quality.sharpness} ${Math.round(score.sharpness)}${reasons ? ` · ${reasons}` : ""}`;
-  if (suggestionStands(photo) && score.verdict !== "keep")
+  const reasons = score ? score.reasons.map((reason) => t.quality.reasons[reason]).join(t.listJoin) : "";
+  const measured = score ? `${t.quality.sharpness} ${Math.round(score.sharpness)}${reasons ? ` · ${reasons}` : ""}` : "";
+  const pick = pickOf(photo, picks);
+  const suggestion = picks.get(photo.id);
+  if (pick && suggestion) {
+    const why = t.quality.pickWhy(pick, suggestion.rank, suggestion.size, suggestion.basis);
     return (
-      <span className={`quality-badge is-${score.verdict}`} title={title}>
-        {t.quality.badge[score.verdict]}
+      <span className={`quality-badge is-pick-${pick}`} title={measured ? `${why} · ${measured}` : why}>
+        {t.quality.pick[pick]}
       </span>
     );
-  if (sharpest)
+  }
+  if (score && suggestionStands(photo) && score.verdict === "review")
     return (
-      <span className="quality-badge is-sharpest" title={`${t.quality.sharpest} · ${title}`}>
-        {t.quality.badge.sharpest}
+      <span className="quality-badge is-review" title={measured}>
+        {t.quality.badge.review}
       </span>
     );
   return null;
 }
 
 /** A contact sheet: 3:2 frames with an edge-print caption under each one. */
-export function Grid({ items, cursor, selection, cellSize, isReady, sharpest, onSelect, onOpen, onLayout }: GridProps) {
+export function Grid({ items, cursor, selection, cellSize, isReady, picks, onSelect, onOpen, onLayout }: GridProps) {
   const scroller = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState({ width: 0, height: 0 });
   const [scrollTop, setScrollTop] = useState(0);
@@ -135,7 +140,7 @@ export function Grid({ items, cursor, selection, cellSize, isReady, sharpest, on
                 {item.stack}
               </span>
             )}
-            <QualityBadge photo={photo} sharpest={sharpest.has(photo.id)} />
+            <QualityBadge photo={photo} picks={picks} />
           </div>
           <figcaption className="edge-print">
             <ColorDot color={photo.color} />
