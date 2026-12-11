@@ -79,6 +79,41 @@ const PAIRS: [(&[i64], &[i64]); 4] = [
     ),
 ];
 
+/// Captions for a racing car, then for what a detector takes for a car at
+/// a circuit: a screen, the fence and the kerbs behind it, a parade truck,
+/// the people along the track. Read against the whole look
+/// (`Clip::racing`). On two shoots (2026-12-12; 5,620 and 6,325 detected
+/// cars) 165 and 189 read under 0.5; of the 24 lowest in each, 45 of 48
+/// were not racing cars and 3 were racing cars behind a fence.
+const RACING: [&[i64]; 3] = [
+    // "a photo of a racing car"
+    &[49406, 320, 1125, 539, 320, 3699, 1615, 49407],
+    // "a photo of a car on a race track"
+    &[
+        49406, 320, 1125, 539, 320, 1615, 525, 320, 2471, 2700, 49407,
+    ],
+    // "a photo of a formula one car"
+    &[49406, 320, 1125, 539, 320, 10776, 637, 1615, 49407],
+];
+const OTHERS: [&[i64]; 8] = [
+    // "a photo of a fence"
+    &[49406, 320, 1125, 539, 320, 12679, 49407],
+    // "a photo of an empty race track"
+    &[49406, 320, 1125, 539, 550, 7893, 2471, 2700, 49407],
+    // "a photo of a sign"
+    &[49406, 320, 1125, 539, 320, 2292, 49407],
+    // "a photo of a truck"
+    &[49406, 320, 1125, 539, 320, 4629, 49407],
+    // "a photo of people"
+    &[49406, 320, 1125, 539, 1047, 49407],
+    // "a photo of a wall"
+    &[49406, 320, 1125, 539, 320, 2569, 49407],
+    // "a photo of a screen"
+    &[49406, 320, 1125, 539, 320, 3750, 49407],
+    // "a blurry photo of nothing"
+    &[49406, 320, 21977, 1125, 539, 2586, 49407],
+];
+
 /// What CLIP made of a close look.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Verdict {
@@ -103,7 +138,27 @@ pub struct Clip {
     vision: Mutex<Session>,
     /// Unit-length text embeddings, good then bad, per pair.
     captions: Vec<(Vec<f32>, Vec<f32>)>,
+    /// Unit-length text embeddings of `RACING`, then of `OTHERS`.
+    kinds: Vec<Vec<f32>>,
     pub device: &'static str,
+}
+
+fn dot(a: &[f32], b: &[f32]) -> f32 {
+    a.iter().zip(b).map(|(x, y)| x * y).sum()
+}
+
+/// The share of CLIP's belief that falls on the first `racing` of `kinds`
+/// for a unit-length look.
+fn racing_share(kinds: &[Vec<f32>], racing: usize, look: &[f32]) -> f32 {
+    let logits: Vec<f32> = kinds.iter().map(|kind| SCALE * dot(look, kind)).collect();
+    let top = logits.iter().copied().fold(f32::MIN, f32::max);
+    let weights: Vec<f32> = logits.iter().map(|logit| (logit - top).exp()).collect();
+    let all: f32 = weights.iter().sum();
+    if all > 0.0 {
+        weights.iter().take(racing).sum::<f32>() / all
+    } else {
+        0.0
+    }
 }
 
 fn unit(mut v: Vec<f32>) -> Vec<f32> {
@@ -122,7 +177,12 @@ impl Clip {
 
         // Padded with the end token, as CLIP's tokenizer does; the text
         // model reads the first end token.
-        let captions: Vec<&[i64]> = PAIRS.iter().flat_map(|(a, b)| [*a, *b]).collect();
+        let captions: Vec<&[i64]> = PAIRS
+            .iter()
+            .flat_map(|(a, b)| [*a, *b])
+            .chain(RACING)
+            .chain(OTHERS)
+            .collect();
         let mut ids = vec![49407i64; captions.len() * TOKENS];
         let mut mask = vec![0i64; captions.len() * TOKENS];
         for (row, caption) in captions.iter().enumerate() {
@@ -145,15 +205,24 @@ impl Clip {
             return Err(anyhow!("unexpected CLIP text output shape {shape:?}"));
         }
         let embeds: Vec<Vec<f32>> = values.chunks(width).map(|c| unit(c.to_vec())).collect();
-        let captions = embeds
+        let (pairs, kinds) = embeds.split_at(PAIRS.len() * 2);
+        let captions = pairs
             .chunks(2)
             .map(|pair| (pair[0].clone(), pair[1].clone()))
             .collect();
         Ok(Self {
             vision: Mutex::new(vision),
             captions,
+            kinds: kinds.to_vec(),
             device,
         })
+    }
+
+    /// The chance that a look (`Looks::whole`, what `judge_and_embed`
+    /// returns with its verdict) is a racing car and not one of the things
+    /// a detector takes for a car at a circuit, 0 to 1.
+    pub fn racing(&self, look: &[f32]) -> f32 {
+        racing_share(&self.kinds, RACING.len(), look)
     }
 
     /// Judges a close look at the subject (pixels of a large decode, before
@@ -176,7 +245,6 @@ impl Clip {
         };
         let count = images.len();
 
-        let dot = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(x, y)| x * y).sum::<f32>();
         let per_window: Vec<f32> = images
             .iter()
             .map(|image| {
@@ -284,5 +352,23 @@ impl Clip {
             windows: images,
             whole,
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_look_is_a_racing_car_by_the_captions_it_is_nearest() {
+        // Four captions on four axes: the first two say racing car.
+        let kinds: Vec<Vec<f32>> = (0..4)
+            .map(|axis| (0..4).map(|at| f32::from(u8::from(at == axis))).collect())
+            .collect();
+        assert!(racing_share(&kinds, 2, &kinds[1]) > 0.99);
+        assert!(racing_share(&kinds, 2, &kinds[3]) < 0.01);
+        // Between a racing caption and another one it is a coin toss.
+        let between = unit(vec![1.0, 0.0, 1.0, 0.0]);
+        assert!((racing_share(&kinds, 2, &between) - 0.5).abs() < 1e-3);
     }
 }

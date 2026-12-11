@@ -48,7 +48,21 @@ pub struct Subject {
     /// same car; too large to send to the interface with every photo.
     #[serde(skip)]
     pub look: Option<Vec<f32>>,
+    /// For what the detector called a car, CLIP's chance that it is a
+    /// racing car (`Clip::racing`), 0 to 1. Under [`RACING_LINE`] the
+    /// subject is kept as a scene and no longer as a car.
+    #[serde(default)]
+    pub racing: Option<f32>,
 }
+
+/// Under this chance of being a racing car, what the detector called a car
+/// is kept as a scene: a screen, the fence and kerbs, a parade truck, the
+/// people along the track. It is then not judged as a car, not grouped
+/// with the cars, and its burst is left for the person to look at. Nothing
+/// is proposed for rejection on this alone: some of these are frames to
+/// keep. At 0.5 about 3 in 100 detected cars fall under it; around 0.5
+/// 2 of 24 looked at were racing cars, around 0.8 already 3 of 12.
+pub const RACING_LINE: f32 = 0.5;
 
 impl Subject {
     /// From a scorecard and the subject's box (left, top, right, bottom) in
@@ -69,6 +83,19 @@ impl Subject {
             sharp: None,
             edge: None,
             look: None,
+            racing: None,
+        }
+    }
+
+    /// Keeps CLIP's chance that the detected car is a racing car and, under
+    /// [`RACING_LINE`], stops calling it a car. Other subjects are left alone.
+    pub fn set_racing(&mut self, racing: f32) {
+        if self.category != Category::Car {
+            return;
+        }
+        self.racing = Some(racing);
+        if racing < RACING_LINE {
+            self.category = Category::Scene;
         }
     }
 }
@@ -423,6 +450,9 @@ mod finding {
             .filter(|_| look.card.category == Category::Car)
             .map(|verdict| verdict.sharp);
         subject.edge = look.edge;
+        if let Some((clip, embedding)) = clip.zip(look.embedding.as_deref()) {
+            subject.set_racing(clip.racing(embedding));
+        }
         subject.look = look.embedding;
         Ok(subject)
     }
@@ -504,6 +534,33 @@ mod tests {
     }
 
     #[test]
+    fn a_car_that_is_not_a_racing_car_is_kept_as_a_scene() {
+        let card = Scorecard {
+            category: Category::Car,
+            score: 80.0,
+            parts: Vec::new(),
+            capped_by: None,
+        };
+        let mut car = Subject::new(&card, None, 1600.0, 1000.0);
+        car.set_racing(0.8);
+        assert_eq!((car.category, car.racing), (Category::Car, Some(0.8)));
+        car.set_racing(0.2);
+        assert_eq!((car.category, car.racing), (Category::Scene, Some(0.2)));
+        // People are not asked.
+        let mut people = Subject::new(
+            &Scorecard {
+                category: Category::People,
+                ..card
+            },
+            None,
+            1600.0,
+            1000.0,
+        );
+        people.set_racing(0.1);
+        assert_eq!((people.category, people.racing), (Category::People, None));
+    }
+
+    #[test]
     fn a_stored_subject_reads_back_as_it_was() {
         let subject = Subject {
             category: Category::Crowd,
@@ -518,6 +575,7 @@ mod tests {
             look: None,
             sharp: Some(0.5),
             edge: Some(3.5),
+            racing: None,
         };
 
         let text = serde_json::to_string(&subject).unwrap();

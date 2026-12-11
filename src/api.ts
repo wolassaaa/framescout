@@ -68,6 +68,11 @@ export interface Subject {
   score: number;
   /** The subject's box as shares of the frame: left, top, width, height. Null when nothing was found. */
   box: [number, number, number, number] | null;
+  /**
+   * For what the detector called a car, the judge's chance that it is a racing car, 0 to 1. Under 0.5 the
+   * category is "scene": a screen, the fence, a parade truck. Absent for other subjects and before the judge looked.
+   */
+  racing?: number | null;
   parts: SubjectPart[];
   /**
    * For a car, the CLIP judge's chance that it is sharp rather than blurred,

@@ -374,6 +374,7 @@ export const t = {
     pending: "检测模型还没看到这张。打开拍摄后它就在后台一张张看，不用等。",
     none: "这台电脑上没有检测模型，连拍按清晰度排序。",
     category: { car: "车", people: "人", crowd: "人群", scene: "场景" } as Record<string, string>,
+    notRacing: "检测模型把它当成了车，但它不像赛车（多半是屏幕、围栏或别的车），所以不按车来判。",
     score: (score: number) => `${score} 分`,
     parts: {
       sharpness: "主体清晰",

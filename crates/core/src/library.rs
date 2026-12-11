@@ -13,6 +13,8 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
 use crate::analyze::collect::{collections_at, Car, Collection, LIKENESS};
+use crate::analyze::scorecard::Category;
+use crate::analyze::subject::RACING_LINE;
 use crate::analyze::{self, Frame, Score, Subject, MEASURE_VERSION, MOTORSPORT, SUBJECT_VERSION};
 use crate::bursts::assign_bursts;
 use crate::derive::{self, DerivedKind};
@@ -161,6 +163,11 @@ ALTER TABLE subjects ADD COLUMN edge REAL;
     // CLIP's embedding of its box as little-endian f32s.
     r#"
 ALTER TABLE subjects ADD COLUMN look BLOB;
+"#,
+    // The chance that what the detector called a car is a racing car
+    // (`Subject::racing`); under the line the category is stored as scene.
+    r#"
+ALTER TABLE subjects ADD COLUMN racing REAL;
 "#,
 ];
 
@@ -673,14 +680,15 @@ impl Library {
         let area = subject.area.map(|area| area.map(f64::from));
         self.db().execute(
             "INSERT INTO subjects (photo_id, derive_key, version, model, category, score,
-                                   box_x, box_y, box_w, box_h, parts, sharp, edge, look)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+                                   box_x, box_y, box_w, box_h, parts, sharp, edge, look, racing)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
              ON CONFLICT(photo_id) DO UPDATE SET derive_key = excluded.derive_key,
                 version = excluded.version, model = excluded.model,
                 category = excluded.category, score = excluded.score,
                 box_x = excluded.box_x, box_y = excluded.box_y,
                 box_w = excluded.box_w, box_h = excluded.box_h, parts = excluded.parts,
-                sharp = excluded.sharp, edge = excluded.edge, look = excluded.look",
+                sharp = excluded.sharp, edge = excluded.edge, look = excluded.look,
+                racing = excluded.racing",
             params![
                 job.photo_id,
                 job.derive_key,
@@ -700,9 +708,53 @@ impl Library {
                         .flat_map(|value| value.to_le_bytes())
                         .collect::<Vec<u8>>()
                 }),
+                subject.racing.map(f64::from),
             ],
         )?;
         Ok(())
+    }
+
+    /// Works out `Subject::racing` for the cars stored before it was kept,
+    /// from the looks stored with them: no photo is read or detected again.
+    /// `racing` is `Clip::racing`. A car under [`RACING_LINE`] becomes a
+    /// scene, as it would on being detected now. Returns how many cars were
+    /// filled in and how many of them became scenes.
+    pub fn fill_racing(&self, racing: impl Fn(&[f32]) -> f32) -> Result<(usize, usize)> {
+        let waiting: Vec<(String, Vec<u8>)> = {
+            let db = self.reader();
+            let mut statement = db.prepare(
+                "SELECT photo_id, look FROM subjects
+                 WHERE category = 'car' AND look IS NOT NULL AND racing IS NULL",
+            )?;
+            let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        if waiting.is_empty() {
+            return Ok((0, 0));
+        }
+        let scene = serde_json::to_value(Category::Scene)?;
+        let scene = scene.as_str().unwrap_or_default();
+        let mut scenes = 0;
+        let mut db = self.db();
+        let change = db.transaction()?;
+        {
+            let mut update = change.prepare(
+                "UPDATE subjects SET racing = ?2, category = CASE WHEN ?3 THEN ?4 ELSE category END
+                 WHERE photo_id = ?1 AND category = 'car' AND racing IS NULL",
+            )?;
+            for (photo_id, bytes) in &waiting {
+                let look: Vec<f32> = bytes
+                    .chunks_exact(4)
+                    .map(|four| f32::from_le_bytes([four[0], four[1], four[2], four[3]]))
+                    .collect();
+                let chance = racing(&look);
+                let under = chance < RACING_LINE;
+                scenes += usize::from(under);
+                update.execute(params![photo_id, f64::from(chance), under, scene])?;
+            }
+        }
+        change.commit()?;
+        Ok((waiting.len(), scenes))
     }
 
     /// Stores decisions for several photos in one transaction: all or none.
@@ -978,7 +1030,7 @@ const PHOTOS_SELECT: &str = "SELECT photos.id, shoot_id, jpeg_path, raw_path, fi
                     focal_length, exposure_time, aperture, iso, width, height, orientation,
                     flag, rating, color, m.peak, m.whole, m.shadow_clip, m.highlight_clip, m.crisp,
                     s.category, s.score, s.box_x, s.box_y, s.box_w, s.box_h, s.parts, m.focus,
-                    m.focus_x, m.focus_y, m.focus_w, m.focus_h, m.focus_edge, s.sharp, s.edge
+                    m.focus_x, m.focus_y, m.focus_w, m.focus_h, m.focus_edge, s.sharp, s.edge, s.racing
              FROM photos
              LEFT JOIN measures m ON m.photo_id = photos.id
                 AND m.derive_key = photos.derive_key AND m.version = ?2
@@ -1038,6 +1090,7 @@ fn photo_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<(Photo, String)> 
                 sharp: side(37).map(|sharp| sharp as f32),
                 edge: side(38),
                 look: None,
+                racing: side(39).map(|racing| racing as f32),
             })
         });
     Ok((
@@ -1675,7 +1728,46 @@ mod tests {
             look: Some(vec![0.6, 0.8]),
             sharp: Some(0.5),
             edge: Some(3.5),
+            racing: None,
         }
+    }
+
+    #[test]
+    fn cars_stored_earlier_are_asked_whether_they_are_racing_cars() {
+        let photos_dir = tempfile::tempdir().unwrap();
+        let data_dir = tempfile::tempdir().unwrap();
+        jpeg(&photos_dir.path().join("a.jpg"));
+        jpeg(&photos_dir.path().join("b.jpg"));
+        let library = Library::open(data_dir.path()).unwrap();
+        let shoot = library.import_folder(photos_dir.path()).unwrap();
+        let waiting = library.subjects_pending(&shoot.id, "OWLv2").unwrap();
+        let fence = Subject {
+            look: Some(vec![0.8, 0.6]),
+            ..a_subject(70)
+        };
+        library
+            .store_subject(&waiting[0], "OWLv2", &a_subject(88))
+            .unwrap();
+        library.store_subject(&waiting[1], "OWLv2", &fence).unwrap();
+
+        // The stored look decides; nothing is detected again.
+        let filled = library
+            .fill_racing(|look| if look[0] > 0.7 { 0.1 } else { 0.9 })
+            .unwrap();
+        assert_eq!(filled, (2, 1));
+        let photos = library.photos(&shoot.id).unwrap();
+        let car = photos[0].subject.as_ref().unwrap();
+        assert_eq!((car.category, car.racing), (Category::Car, Some(0.9)));
+        // Under the line it is a scene, and no longer among the cars.
+        let scene = photos[1].subject.as_ref().unwrap();
+        assert_eq!((scene.category, scene.racing), (Category::Scene, Some(0.1)));
+        assert_eq!(library.car_looks(&shoot.id).unwrap().len(), 1);
+        // Asked once: a second pass finds nothing to do and no photo waits.
+        assert_eq!(library.fill_racing(|_| 0.0).unwrap(), (0, 0));
+        assert!(library
+            .subjects_pending(&shoot.id, "OWLv2")
+            .unwrap()
+            .is_empty());
     }
 
     #[test]

@@ -81,3 +81,7 @@ required-features = ["detector"]
 [[example]]
 name = "clip_probe"
 required-features = ["detector"]
+
+[[example]]
+name = "fill_racing"
+required-features = ["detector"]

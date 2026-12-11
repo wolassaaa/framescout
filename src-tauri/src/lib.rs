@@ -964,6 +964,11 @@ impl Detector {
             })
             .clone()
         };
+        // Cars stored before the judge was asked whether they are racing
+        // cars: answered from their stored looks, no photo is read.
+        if let Some(judge) = judge.as_deref() {
+            let _ = library.fill_racing(|look| judge.racing(look));
+        }
         let done = AtomicUsize::new(0);
         let stored = AtomicUsize::new(0);
         for batch in jobs.chunks(SUBJECT_BATCH) {

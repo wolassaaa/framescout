@@ -73,6 +73,9 @@ export function Inspector({ photo, best, subjectModel, flips, onResetFlips, onCl
               {"  "}
               {t.subject.score(subject.score)}
             </p>
+            {subject.category === "scene" && typeof subject.racing === "number" ? (
+              <p className="faint">{t.subject.notRacing}</p>
+            ) : null}
             <ul className="subject-parts">
               {subject.parts.map((part) => (
                 <li key={part.part}>
