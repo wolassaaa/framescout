@@ -52,6 +52,9 @@ pub struct Frame {
     /// Where those AF points are: the box around them, as upright shares
     /// of the frame (left, top, width, height).
     pub focus_box: Option<[f32; 4]>,
+    /// Whether it is sharp there, whatever the texture (`focus::edge`, at
+    /// preview size): under about 1.6 blurred or smeared, from about 2.4 sharp.
+    pub focus_edge: Option<f64>,
 }
 
 /// Tiles are about this many proxy pixels on a side: 8 × 5 on a 3:2 frame.
@@ -144,6 +147,7 @@ pub fn measure_frame(image: &RgbImage) -> Option<Frame> {
         crisp,
         focus: None,
         focus_box: None,
+        focus_edge: None,
         whole: variance(inner, sum, squares),
         peak,
         shadow_clip: gray.iter().filter(|value| **value <= 5.0).count() as f64 / count,

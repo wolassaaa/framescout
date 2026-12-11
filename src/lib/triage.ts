@@ -1,7 +1,7 @@
 import type { Photo } from "../api";
-import { burstsOf, confirmBurst, defaultKeep, opened, outcome, type Manual, type Opened } from "./burstReview";
+import { burstsOf, confirmBurst, keepFor, opened, outcome, type Manual, type Opened } from "./burstReview";
 import type { MarkChange } from "./marks";
-import { measuresOf, shareOfBest } from "./rank";
+import { measuresOf, shareOfBest, sharpAtFocus } from "./rank";
 
 /**
  * Exception review: bursts whose proposal is safe to take as it stands are
@@ -31,6 +31,8 @@ export type Doubt =
   | "mixed"
   | "otherSubject"
   | "disagree"
+  | "allBlurred"
+  | "soft"
   | "touched";
 
 /**
@@ -52,17 +54,19 @@ export function triage(burst: Photo[], marks = true): Triage {
   if (burst.length === 0 || !burst.every((photo) => photo.subject)) return { clear: false, why: "unscored" };
   if (marks && burst.some((photo) => photo.flag !== 0)) return { clear: false, why: "touched" };
   const byId = new Map(burst.map((photo) => [photo.id, photo]));
-  const order = opened(burst).order.map((id) => byId.get(id)!);
-  const keep = defaultKeep(burst.length);
-  const kept = order.slice(0, keep);
+  const shown = opened(burst);
+  const order = shown.order.map((id) => byId.get(id)!);
+  if (shown.keep === 0) return { clear: false, why: "allBlurred" };
+  const kept = order.slice(0, shown.keep);
   const category = kept[0].subject!.category;
   if (!SUBJECTS.has(category)) return { clear: false, why: "noSubject" };
   if (kept.some((photo) => photo.subject!.score < GOOD_SCORE)) return { clear: false, why: "weak" };
   if (kept.some((photo) => photo.subject!.category !== category)) return { clear: false, why: "mixed" };
   const other = order
-    .slice(keep)
+    .slice(shown.keep)
     .some(({ subject }) => subject!.category !== category && SUBJECTS.has(subject!.category) && subject!.score >= GOOD_SCORE);
   if (other) return { clear: false, why: "otherSubject" };
+  if (kept.some((photo) => sharpAtFocus(photo) === "soft")) return { clear: false, why: "soft" };
   if (burst.length > 1 && disagrees(burst, kept)) return { clear: false, why: "disagree" };
   return { clear: true };
 }
@@ -246,7 +250,7 @@ export function recordReview(
   const signature = `${burst[0].id}:${burst.length}`;
   const earlier = readReviewed(storage);
   if (burst.some((photo) => photo.flag !== 0) && !earlier.some(([item]) => item === signature)) return;
-  const proposed = new Set(shown.order.slice(0, defaultKeep(burst.length)));
+  const proposed = new Set(shown.order.slice(0, keepFor(burst)));
   const same = order.every((photo, rank) => (outcome(photo.id, rank, keep, manual) === "keep") === proposed.has(photo.id));
   const items = earlier.filter(([item]) => item !== signature);
   items.push([signature, same ? 1 : 0]);

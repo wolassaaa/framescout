@@ -1,14 +1,15 @@
 import type { Photo } from "../api";
 import type { ColorLabel } from "./marks";
 import { suggestionStands } from "./sharpness";
-import { pickOf, suggestions, type Pick, type Suggestion } from "./suggest";
+import { blurredDrop, pickOf, suggestions, type Pick, type Suggestion } from "./suggest";
 
 export type FlagFilter = "all" | "unflagged" | "kept" | "rejected";
 export type ShutterFilter = "all" | "fast" | "mid" | "slow";
 export type IsoFilter = "all" | "low" | "mid" | "high";
 /** What the quick sharpness pass suggests: hide the frames it would reject, or show only those it questions. */
 /** The scorer's tag: the best of each burst, the others it would keep, the ones it would drop. */
-export type PickFilter = "all" | Pick;
+/** A tag, or "blurred": the frames tagged to drop for being blurred where the camera focused. */
+export type PickFilter = "all" | Pick | "blurred";
 export type QualityFilter = "all" | "hide-reject" | "review" | "reject";
 /** Capture order, or by the sharpness of the sharpest part of the frame. */
 export type Order = "time" | "soft-first" | "sharp-first";
@@ -78,7 +79,9 @@ export function matches(photo: Photo, filters: Filters, picks: Map<string, Sugge
   if (filters.shutter !== "all" && shutterBucket(photo.exposureTime) !== filters.shutter) return false;
   if (filters.iso !== "all" && isoBucket(photo.iso) !== filters.iso) return false;
   if (!matchesQuality(photo, filters.quality)) return false;
-  if (filters.pick !== "all" && pickOf(photo, picks) !== filters.pick) return false;
+  if (filters.pick === "blurred") {
+    if (!blurredDrop(photo, picks)) return false;
+  } else if (filters.pick !== "all" && pickOf(photo, picks) !== filters.pick) return false;
   return true;
 }
 

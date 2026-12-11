@@ -40,7 +40,8 @@ pub use subject::{Subject, SUBJECT_VERSION};
 /// 2: `crisp` added, and the proxy made with the SIMD resize.
 /// 3: `focus`, the sharpness at the camera's AF points.
 /// 4: `focus_box`, where those points are.
-pub const MEASURE_VERSION: u32 = 4;
+/// 5: `focus_edge`, whether it is sharp there at preview size.
+pub const MEASURE_VERSION: u32 = 5;
 
 /// One photo's quick-pass result, as the interface shows it.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -54,6 +55,8 @@ pub struct Score {
     pub focus: Option<f64>,
     /// The box around the AF points in focus, as upright shares of the frame.
     pub focus_box: Option<[f32; 4]>,
+    /// Sharp or blurred where the camera focused, whatever the texture: see `focus::edge`.
+    pub focus_edge: Option<f64>,
     pub verdict: Verdict,
     pub reasons: Vec<Reason>,
 }
@@ -66,6 +69,7 @@ impl Score {
             whole: frame.whole,
             focus: frame.focus,
             focus_box: frame.focus_box,
+            focus_edge: frame.focus_edge,
             verdict: judgement.verdict,
             reasons: judgement.reasons,
         }
@@ -79,8 +83,23 @@ pub fn measure(image: DynamicImage) -> Option<Frame> {
 
 /// Like [`measure`], and measures the sharpness at `focused`, the AF points
 /// in focus as upright shares of the image.
+/// `image` is the preview, so `focus_edge` is measured on it first.
 pub fn measure_at(image: DynamicImage, focused: &[Area]) -> Option<Frame> {
-    measure_proxy(&proxy(image).to_rgb8(), focused)
+    let edge = edge_at(&image, focused);
+    let mut frame = measure_proxy(&proxy(image).to_rgb8(), focused)?;
+    frame.focus_edge = frame.focus.and(edge);
+    Some(frame)
+}
+
+/// `focus::edge` on a preview-sized image; `None` without AF points.
+pub fn edge_at(image: &DynamicImage, focused: &[Area]) -> Option<f64> {
+    if focused.is_empty() {
+        return None;
+    }
+    match image {
+        DynamicImage::ImageRgb8(rgb) => focus::edge(rgb, focused),
+        other => focus::edge(&other.to_rgb8(), focused),
+    }
 }
 
 /// Measures an image already at proxy size.
@@ -131,6 +150,7 @@ mod tests {
             crisp: 0.0,
             focus: None,
             focus_box: None,
+            focus_edge: None,
         };
         let score = Score::new(&frame, Some(0.001), &MOTORSPORT);
         assert_eq!(score.verdict, Verdict::Reject);

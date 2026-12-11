@@ -133,6 +133,7 @@ mod tests {
             crisp: 5000.0,
             focus: None,
             focus_box: None,
+            focus_edge: None,
         }
     }
 
@@ -203,6 +204,7 @@ mod tests {
             crisp: 150.0,
             focus: None,
             focus_box: None,
+            focus_edge: None,
             ..frame(300.0)
         };
         assert_eq!(
@@ -218,6 +220,7 @@ mod tests {
             crisp: 10.0,
             focus: None,
             focus_box: None,
+            focus_edge: None,
             ..frame(5.0)
         };
         assert_eq!(

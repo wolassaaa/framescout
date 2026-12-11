@@ -144,10 +144,12 @@ fn run(
     } else {
         Vec::new()
     };
+    let mut edge = None;
     if measure {
         image = fit_long_edge(image, preview_edge);
+        edge = analyze::edge_at(&image, &focused);
     }
-    let mut frame = None;
+    let mut frame: Option<Frame> = None;
     for (destination, kind) in ordered {
         if measure && frame.is_none() && kind.long_edge() < PROXY_LONG_EDGE {
             image = fit_long_edge(image, PROXY_LONG_EDGE);
@@ -158,6 +160,9 @@ fn run(
     }
     if measure && frame.is_none() {
         frame = analyze::measure_at(image, &focused);
+    }
+    if let Some(frame) = frame.as_mut() {
+        frame.focus_edge = frame.focus.and(edge);
     }
     Ok(frame)
 }

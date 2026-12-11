@@ -145,6 +145,11 @@ ALTER TABLE measures ADD COLUMN focus_y REAL;
 ALTER TABLE measures ADD COLUMN focus_w REAL;
 ALTER TABLE measures ADD COLUMN focus_h REAL;
 "#,
+    // Whether it is sharp at those points, whatever the texture (measure
+    // version 5).
+    r#"
+ALTER TABLE measures ADD COLUMN focus_edge REAL;
+"#,
 ];
 
 /// Colour labels, matching Lightroom's names so they can be written to XMP.
@@ -701,7 +706,7 @@ impl Library {
             .query_row(
                 "SELECT p.jpeg_path, p.derive_key, p.orientation, p.exposure_time,
                         m.peak, m.whole, m.shadow_clip, m.highlight_clip, m.crisp, m.focus,
-                        m.focus_x, m.focus_y, m.focus_w, m.focus_h
+                        m.focus_x, m.focus_y, m.focus_w, m.focus_h, m.focus_edge
                  FROM photos p LEFT JOIN measures m ON m.photo_id = p.id
                     AND m.derive_key = p.derive_key AND m.version = ?2
                  WHERE p.id = ?1",
@@ -716,6 +721,7 @@ impl Library {
                             crisp: row.get(8)?,
                             focus: row.get(9)?,
                             focus_box: focus_box(row, 10)?,
+                            focus_edge: row.get(14)?,
                         }),
                         None => None,
                     };
@@ -751,14 +757,15 @@ impl Library {
                 };
                 self.db().execute(
                     "INSERT INTO measures (photo_id, derive_key, version, peak, whole, shadow_clip, highlight_clip, crisp, focus,
-                        focus_x, focus_y, focus_w, focus_h)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+                        focus_x, focus_y, focus_w, focus_h, focus_edge)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
                      ON CONFLICT(photo_id) DO UPDATE SET derive_key = excluded.derive_key,
                         version = excluded.version, peak = excluded.peak, whole = excluded.whole,
                         shadow_clip = excluded.shadow_clip, highlight_clip = excluded.highlight_clip,
                         crisp = excluded.crisp, focus = excluded.focus,
                         focus_x = excluded.focus_x, focus_y = excluded.focus_y,
-                        focus_w = excluded.focus_w, focus_h = excluded.focus_h",
+                        focus_w = excluded.focus_w, focus_h = excluded.focus_h,
+                        focus_edge = excluded.focus_edge",
                     params![
                         photo_id,
                         derive_key,
@@ -772,7 +779,8 @@ impl Library {
                         frame.focus_box.map(|b| b[0]),
                         frame.focus_box.map(|b| b[1]),
                         frame.focus_box.map(|b| b[2]),
-                        frame.focus_box.map(|b| b[3])
+                        frame.focus_box.map(|b| b[3]),
+                        frame.focus_edge
                     ],
                 )?;
                 frame
@@ -827,7 +835,7 @@ const PHOTOS_SELECT: &str = "SELECT photos.id, shoot_id, jpeg_path, raw_path, fi
                     focal_length, exposure_time, aperture, iso, width, height, orientation,
                     flag, rating, color, m.peak, m.whole, m.shadow_clip, m.highlight_clip, m.crisp,
                     s.category, s.score, s.box_x, s.box_y, s.box_w, s.box_h, s.parts, m.focus,
-                    m.focus_x, m.focus_y, m.focus_w, m.focus_h
+                    m.focus_x, m.focus_y, m.focus_w, m.focus_h, m.focus_edge
              FROM photos
              LEFT JOIN measures m ON m.photo_id = photos.id
                 AND m.derive_key = photos.derive_key AND m.version = ?2
@@ -862,6 +870,7 @@ fn photo_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<(Photo, String)> 
             crisp: row.get(23)?,
             focus: row.get(31)?,
             focus_box: focus_box(row, 32)?,
+            focus_edge: row.get(36)?,
         }),
         None => None,
     };

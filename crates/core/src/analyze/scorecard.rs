@@ -378,6 +378,7 @@ mod tests {
             crisp,
             focus: None,
             focus_box: None,
+            focus_edge: None,
         }
     }
 

@@ -1,6 +1,6 @@
 import type { Photo } from "../api";
 import { marksOf, type Flag, type MarkChange } from "./marks";
-import { measuresOf, rankBurst, rankKeys, type Measure } from "./rank";
+import { measuresOf, rankBurst, rankKeys, sharpAtFocus, type Measure } from "./rank";
 
 /** A decision made by hand for one frame while its burst is reviewed. */
 export type Manual = "keep" | "reject";
@@ -8,6 +8,16 @@ export type Manual = "keep" | "reject";
 /** How many frames of a burst are kept unless told otherwise: 1 of up to 5, 2 of up to 20, 3 of more. */
 export function defaultKeep(size: number): number {
   return size <= 5 ? 1 : size <= 20 ? 2 : 3;
+}
+
+/**
+ * How many frames of `burst` are kept unless told otherwise: `defaultKeep`,
+ * but never a frame blurred where the camera focused. A burst blurred
+ * throughout keeps none: the person sees it, as an uncertain burst.
+ */
+export function keepFor(burst: Photo[]): number {
+  const usable = burst.filter((photo) => sharpAtFocus(photo) !== "blurred").length;
+  return Math.min(defaultKeep(burst.length), usable);
 }
 
 /** The shoot's bursts in the order they were taken. A single frame is a burst of one. */
@@ -104,7 +114,7 @@ export function opened(burst: Photo[]): Opened {
     order: ranked(burst, burstScores(burst)).map((photo) => photo.id),
     scored: burst.length > 0 && burst.every((photo) => photo.subject),
     measures: measuresOf(burst),
-    keep: defaultKeep(burst.length)
+    keep: keepFor(burst)
   };
 }
 

@@ -12,7 +12,7 @@ import {
   type Opened
 } from "../lib/burstReview";
 import type { MarkChange } from "../lib/marks";
-import { rankBurst } from "../lib/rank";
+import { rankBurst, sharpAtFocus, type Sharp } from "../lib/rank";
 import { costliest } from "../lib/subject";
 import { GOOD_SCORE, recordReview, triage } from "../lib/triage";
 import { t } from "../strings";
@@ -42,6 +42,13 @@ interface BurstReviewProps {
 /** A frame's weighted mean of its looks, out of 100, as the list shows it. */
 function valueShown(value: number | null | undefined): string {
   return typeof value === "number" ? String(Math.round(value * 100)) : "–";
+}
+
+/** How sharp the frame is where the camera focused, as words and the number; null when unknown. */
+function sharpOf(photo: Photo): { sharp: Sharp; text: string } | null {
+  const sharp = sharpAtFocus(photo);
+  if (!sharp) return null;
+  return { sharp, text: `${t.review.sharp[sharp]} · ${t.review.edge(photo.score!.focusEdge!.toFixed(1))}` };
 }
 
 /** A frame's three looks as text: sharpness at the AF points, detector score, sharpest part. */
@@ -242,6 +249,9 @@ export function BurstReview({
           <div className="review-caption mono">
             <span>{shown.fileName}</span>
             <span>{looksOf(shown)}</span>
+            {sharpOf(shown) && (
+              <span className={sharpOf(shown)!.sharp === "sharp" ? "" : "review-doubt"}>{sharpOf(shown)!.text}</span>
+            )}
             {ranking.off.has(shown.id) && <span className="review-doubt">{t.review.focusOff}</span>}
             {shown.subject && (
               <span>
@@ -278,6 +288,8 @@ export function BurstReview({
                 <span className="review-rank mono">{rank + 1}</span>
                 <span className="review-score mono">
                   {valueShown(ranking.value.get(photo.id))}
+                  {sharpAtFocus(photo) === "blurred" && <b className="review-blur"> {t.quality.blurredTag}</b>}
+                  {sharpAtFocus(photo) === "soft" && <b className="review-soft"> {t.review.sharp.soft}</b>}
                 </span>
                 <span className="review-way">
                   {way === "keep" ? t.review.keep : t.review.reject}

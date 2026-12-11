@@ -1,6 +1,6 @@
 import type { Photo } from "../api";
-import { burstsOf, defaultKeep, ranked } from "./burstReview";
-import { rankBurst, rankKeys, type Measure } from "./rank";
+import { burstsOf, keepFor, ranked } from "./burstReview";
+import { rankBurst, rankKeys, sharpAtFocus, type Measure, type Sharp } from "./rank";
 import { suggestionStands } from "./sharpness";
 
 /**
@@ -23,6 +23,8 @@ export interface Suggestion {
   value: number | null;
   /** The camera's AF box missed the subject. */
   off: boolean;
+  /** How sharp it is where the camera focused; null when unknown. */
+  sharp: Sharp | null;
 }
 
 /** A tag for every frame that has a measure; frames not measured yet have none. */
@@ -31,18 +33,19 @@ export function suggestions(photos: Photo[]): Map<string, Suggestion> {
   for (const burst of burstsOf(photos)) {
     const ranking = rankBurst(burst);
     const scores = rankKeys(ranking);
-    const keep = defaultKeep(burst.length);
+    const keep = keepFor(burst);
     ranked(burst, scores).forEach((photo, rank) => {
       if ((scores.get(photo.id) ?? -1) < 0) return;
       const size = burst.length;
       const value = ranking.value.get(photo.id) ?? null;
       const off = ranking.off.has(photo.id);
+      const sharp = sharpAtFocus(photo);
       if (photo.score?.verdict === "reject") {
-        result.set(photo.id, { pick: "drop", rank, size, measures: [], value, off });
+        result.set(photo.id, { pick: "drop", rank, size, measures: [], value, off, sharp });
         return;
       }
-      const pick: Pick = rank === 0 ? "best" : rank < keep ? "second" : "drop";
-      result.set(photo.id, { pick, rank, size, measures: ranking.measures, value, off });
+      const pick: Pick = rank >= keep ? "drop" : rank === 0 ? "best" : "second";
+      result.set(photo.id, { pick, rank, size, measures: ranking.measures, value, off, sharp });
     });
   }
   return result;
@@ -59,13 +62,19 @@ export function pickOf(photo: Photo, picks: Map<string, Suggestion>): Pick | nul
   return suggestion.pick;
 }
 
-export type PickCounts = Record<Pick, number>;
+/** A frame tagged to drop because it is blurred where the camera focused. */
+export function blurredDrop(photo: Photo, picks: Map<string, Suggestion>): boolean {
+  return pickOf(photo, picks) === "drop" && picks.get(photo.id)?.sharp === "blurred";
+}
+
+export type PickCounts = Record<Pick | "blurred", number>;
 
 export function pickCounts(photos: Photo[], picks: Map<string, Suggestion>): PickCounts {
-  const counts: PickCounts = { best: 0, second: 0, drop: 0 };
+  const counts: PickCounts = { best: 0, second: 0, drop: 0, blurred: 0 };
   for (const photo of photos) {
     const pick = pickOf(photo, picks);
     if (pick) counts[pick] += 1;
+    if (blurredDrop(photo, picks)) counts.blurred += 1;
   }
   return counts;
 }

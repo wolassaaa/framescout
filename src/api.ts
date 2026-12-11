@@ -103,6 +103,12 @@ export interface Score {
   focus?: number | null;
   /** The box around those AF points, as upright shares of the frame: left, top, width, height. */
   focusBox?: [number, number, number, number] | null;
+  /**
+   * Whether it is sharp at those points whatever the texture: edge strength
+   * in the weakest direction over the local contrast, at preview size. Under
+   * about 1.6 blurred or smeared, from about 2.4 sharp. Null without AF points.
+   */
+  focusEdge?: number | null;
   verdict: Verdict;
   reasons: Reason[];
 }

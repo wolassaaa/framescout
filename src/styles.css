@@ -1101,6 +1101,16 @@ input:focus-visible {
   outline-offset: 1px;
 }
 
+.review-blur {
+  color: var(--label-red);
+  font-weight: 600;
+}
+
+.review-soft {
+  color: var(--caution);
+  font-weight: 400;
+}
+
 .review-doubt {
   color: var(--caution);
 }
@@ -1465,7 +1475,8 @@ kbd {
   color: var(--safe);
 }
 
-.flag-tab.is-pick-drop[aria-selected="true"] .mono {
+.flag-tab.is-pick-drop[aria-selected="true"] .mono,
+.flag-tab.is-pick-blurred[aria-selected="true"] .mono {
   color: var(--label-red);
 }
 
