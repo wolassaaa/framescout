@@ -74,6 +74,15 @@ pub struct Verdict {
     pub windows: usize,
 }
 
+/// CLIP's unit-length embeddings of a close look.
+#[derive(Debug, Clone)]
+pub struct Looks {
+    /// Of each window across the look.
+    pub windows: Vec<Vec<f32>>,
+    /// Of the whole look, shrunk to fit one window.
+    pub whole: Vec<f32>,
+}
+
 pub struct Clip {
     vision: Mutex<Session>,
     /// Unit-length text embeddings, good then bad, per pair.
@@ -142,14 +151,58 @@ impl Clip {
     /// (padded to a square), for grouping photos of the same car. It rides
     /// along in the judge's batch, so it costs one more window.
     pub fn judge_and_embed(&self, close: &RgbImage) -> Result<Option<(Verdict, Vec<f32>)>> {
+        let Some(Looks {
+            windows: images,
+            whole: embedding,
+        }) = self.embed(close)?
+        else {
+            return Ok(None);
+        };
+        let count = images.len();
+
+        let dot = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(x, y)| x * y).sum::<f32>();
+        let per_window: Vec<f32> = images
+            .iter()
+            .map(|image| {
+                let sum: f32 = self
+                    .captions
+                    .iter()
+                    .map(|(good, bad)| {
+                        let (g, b) = (SCALE * dot(image, good), SCALE * dot(image, bad));
+                        1.0 / (1.0 + (b - g).exp())
+                    })
+                    .sum();
+                sum / self.captions.len() as f32
+            })
+            .collect();
+        Ok(Some((
+            Verdict {
+                sharp: per_window.iter().copied().fold(0.0, f32::max),
+                mean: per_window.iter().sum::<f32>() / count as f32,
+                windows: count,
+            },
+            embedding,
+        )))
+    }
+
+    /// CLIP's unit-length embeddings of a close look: of each window across
+    /// it, and of the whole look shrunk to fit one window. `None` when the
+    /// look is under 32 pixels on a side.
+    pub fn embed(&self, close: &RgbImage) -> Result<Option<Looks>> {
+        self.embed_with(close, WINDOW, MAX_WINDOWS)
+    }
+
+    /// [`Clip::embed`] with windows of another size and number, for trying
+    /// them out.
+    pub fn embed_with(&self, close: &RgbImage, window: u32, most: usize) -> Result<Option<Looks>> {
         let (width, height) = close.dimensions();
         if width < 32 || height < 32 {
             return Ok(None);
         }
-        let side = WINDOW.min(width).min(height);
+        let side = window.min(width).min(height);
         // Windows along the long side, spread evenly, overlapping.
         let starts = |length: u32| -> Vec<u32> {
-            let count = (length.div_ceil(side) as usize).clamp(1, MAX_WINDOWS);
+            let count = (length.div_ceil(side) as usize).clamp(1, most);
             if count == 1 {
                 return vec![(length - side) / 2];
             }
@@ -210,31 +263,10 @@ impl Clip {
         let mut images: Vec<Vec<f32>> = values.chunks(dims).map(|c| unit(c.to_vec())).collect();
         drop(outputs);
         drop(vision);
-        let embedding = images.pop().unwrap_or_default();
-        let count = images.len();
-
-        let dot = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(x, y)| x * y).sum::<f32>();
-        let per_window: Vec<f32> = images
-            .iter()
-            .map(|image| {
-                let sum: f32 = self
-                    .captions
-                    .iter()
-                    .map(|(good, bad)| {
-                        let (g, b) = (SCALE * dot(image, good), SCALE * dot(image, bad));
-                        1.0 / (1.0 + (b - g).exp())
-                    })
-                    .sum();
-                sum / self.captions.len() as f32
-            })
-            .collect();
-        Ok(Some((
-            Verdict {
-                sharp: per_window.iter().copied().fold(0.0, f32::max),
-                mean: per_window.iter().sum::<f32>() / count as f32,
-                windows: count,
-            },
-            embedding,
-        )))
+        let whole = images.pop().unwrap_or_default();
+        Ok(Some(Looks {
+            windows: images,
+            whole,
+        }))
     }
 }
