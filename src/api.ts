@@ -69,6 +69,14 @@ export interface Subject {
   /** The subject's box as shares of the frame: left, top, width, height. Null when nothing was found. */
   box: [number, number, number, number] | null;
   parts: SubjectPart[];
+  /**
+   * For a car, the CLIP judge's chance that it is sharp rather than blurred,
+   * 0 to 1; read against `rank.JUDGE_LINES`. A fence in front does not fool
+   * it. Null when the judge did not run.
+   */
+  sharp?: number | null;
+  /** The edge measure (as `Score.focusEdge`) over the subject's box; null without a box. */
+  edge?: number | null;
 }
 
 export interface SubjectEvent {

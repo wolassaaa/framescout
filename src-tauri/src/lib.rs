@@ -42,9 +42,32 @@ struct AppState {
     /// The detector, loaded by the first job that needs it.
     #[cfg(feature = "detector")]
     finder: Arc<Mutex<Option<Arc<framescout_core::analyze::subject::Finder>>>>,
+    /// The CLIP judge, loaded with the detector; the inner `None` when its
+    /// files are not on this machine or it would not load.
+    #[cfg(feature = "detector")]
+    judge: Judge,
+    /// Where the CLIP judge's files are, when they are on this machine.
+    #[cfg(feature = "detector")]
+    judge_folder: Option<PathBuf>,
     /// The shoots a detector job is looking at: one job per shoot at a time.
     #[cfg(feature = "detector")]
     detecting: Busy,
+}
+
+/// The CLIP judge once it has been looked for: `None` before, `Some(None)`
+/// when there is none.
+#[cfg(feature = "detector")]
+type Judge = Arc<Mutex<Option<Option<Arc<framescout_core::analyze::clip::Clip>>>>>;
+
+/// The folders a model may be under: the app's data folder, then the
+/// folders above the working directory (the repository's `models` folder
+/// when run from source).
+fn model_roots(data_dir: &Path) -> Vec<PathBuf> {
+    let mut roots = vec![data_dir.to_path_buf()];
+    if let Ok(here) = std::env::current_dir() {
+        roots.extend(here.ancestors().map(Path::to_path_buf));
+    }
+    roots
 }
 
 /// Where the detector's model is: the file `FRAMESCOUT_MODEL` names, else
@@ -56,11 +79,7 @@ fn find_subject_model(data_dir: &Path) -> Option<PathBuf> {
         return None;
     }
     let named = std::env::var_os("FRAMESCOUT_MODEL").map(PathBuf::from);
-    let mut roots = vec![data_dir.to_path_buf()];
-    if let Ok(here) = std::env::current_dir() {
-        roots.extend(here.ancestors().map(Path::to_path_buf));
-    }
-    model_path(named.as_deref(), &roots)
+    model_path(named.as_deref(), &model_roots(data_dir))
 }
 
 /// Holds [`AppState::moving`] until dropped.
@@ -831,6 +850,9 @@ struct Detector {
     library: Arc<Library>,
     pool: Arc<rayon::ThreadPool>,
     finder: Arc<Mutex<Option<Arc<framescout_core::analyze::subject::Finder>>>>,
+    judge: Judge,
+    /// Where the CLIP judge's files are, when they are on this machine.
+    judge_folder: Option<PathBuf>,
     model: PathBuf,
     detecting: Busy,
     /// Set while finishing moves files: a job following a copy stops then.
@@ -846,6 +868,8 @@ impl Detector {
             library: state.library.clone(),
             pool: state.pool.clone(),
             finder: state.finder.clone(),
+            judge: state.judge.clone(),
+            judge_folder: state.judge_folder.clone(),
             model: state.subject_model.clone()?,
             detecting: state.detecting.clone(),
             moving: state.moving.clone(),
@@ -916,6 +940,18 @@ impl Detector {
                 },
             }
         };
+        // The judge is optional: without its files, or if it will not load,
+        // cars are judged by the pixel measures alone.
+        let judge = {
+            let mut slot = self.judge.lock().unwrap_or_else(|p| p.into_inner());
+            slot.get_or_insert_with(|| {
+                let folder = self.judge_folder.as_deref()?;
+                framescout_core::analyze::clip::Clip::load(folder)
+                    .ok()
+                    .map(Arc::new)
+            })
+            .clone()
+        };
         let done = AtomicUsize::new(0);
         let stored = AtomicUsize::new(0);
         for batch in jobs.chunks(SUBJECT_BATCH) {
@@ -933,7 +969,7 @@ impl Detector {
                         }
                         // A photo that cannot be read now stays to be looked at
                         // the next time the shoot is opened.
-                        match analyse(&finder, &job.jpeg, job.orientation) {
+                        match analyse(&finder, judge.as_deref(), &job.jpeg, job.orientation) {
                             Ok(subject) => {
                                 if library.store_subject(job, name, &subject).is_ok() {
                                     stored.fetch_add(1, Ordering::Relaxed);
@@ -1094,6 +1130,9 @@ pub fn run() {
                     framescout_core::nvjpeg::set_gpu_decoding(true);
                 })
                 .build()?;
+            #[cfg(feature = "detector")]
+            let judge_folder =
+                framescout_core::analyze::subject::clip_path(&model_roots(&data_dir));
             app.manage(AppState {
                 library: Arc::new(library),
                 job_generation: Arc::new(AtomicU64::new(0)),
@@ -1104,6 +1143,10 @@ pub fn run() {
                 moving: Arc::new(AtomicBool::new(false)),
                 #[cfg(feature = "detector")]
                 finder: Arc::new(Mutex::new(None)),
+                #[cfg(feature = "detector")]
+                judge: Arc::new(Mutex::new(None)),
+                #[cfg(feature = "detector")]
+                judge_folder,
                 #[cfg(feature = "detector")]
                 detecting: Busy::default(),
             });

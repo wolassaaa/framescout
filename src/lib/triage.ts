@@ -1,7 +1,7 @@
 import type { Photo } from "../api";
 import { burstsOf, confirmBurst, keepFor, opened, outcome, type Manual, type Opened } from "./burstReview";
 import type { MarkChange } from "./marks";
-import { measuresOf, shareOfBest, sharpAtFocus } from "./rank";
+import { measuresOf, shareOfBest, howSharp } from "./rank";
 
 /**
  * Exception review: bursts whose proposal is safe to take as it stands are
@@ -66,7 +66,7 @@ export function triage(burst: Photo[], marks = true): Triage {
     .slice(shown.keep)
     .some(({ subject }) => subject!.category !== category && SUBJECTS.has(subject!.category) && subject!.score >= GOOD_SCORE);
   if (other) return { clear: false, why: "otherSubject" };
-  if (kept.some((photo) => sharpAtFocus(photo) === "soft")) return { clear: false, why: "soft" };
+  if (kept.some((photo) => howSharp(photo) === "soft")) return { clear: false, why: "soft" };
   if (burst.length > 1 && disagrees(burst, kept)) return { clear: false, why: "disagree" };
   return { clear: true };
 }

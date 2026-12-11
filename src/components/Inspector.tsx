@@ -1,6 +1,6 @@
 import type { Photo } from "../api";
 import { formatAperture, formatBytes, formatCaptured, formatFocal, formatShutter, rawExtension } from "../lib/format";
-import { edgeLines, sharpAtFocus } from "../lib/rank";
+import { JUDGE_LINES, sharpLooks } from "../lib/rank";
 import { shareOfBest, type BurstBest } from "../lib/sharpness";
 import { TARGET_MS, type FlipSummary } from "../lib/timing";
 import { t } from "../strings";
@@ -111,17 +111,21 @@ export function Inspector({ photo, best, subjectModel, flips, onResetFlips, onCl
                 ? `${t.quality.focus} ${Math.round(score.focus).toLocaleString()}`
                 : t.quality.noFocus}
             </p>
-            {typeof score.focusEdge === "number" && (
-              <p className={sharpAtFocus(photo) === "sharp" ? "faint" : "quality-verdict is-review"}>
-                {t.quality.edge(
-                  score.focusEdge.toFixed(1),
-                  t.review.sharp[sharpAtFocus(photo)!],
-                  t.quality.edgeSubject[photo.subject?.category === "car" ? "car" : "other"],
-                  edgeLines(photo).blurred,
-                  edgeLines(photo).soft
-                )}
-              </p>
-            )}
+            {sharpLooks(photo).map((look) => {
+              const shown = (value: number) =>
+                look.lines === JUDGE_LINES ? String(Math.round(value * 100)) : value.toFixed(1);
+              return (
+                <p key={look.look} className={look.sharp === "sharp" ? "faint" : "quality-verdict is-review"}>
+                  {t.quality.look(
+                    t.quality.lookName[look.look],
+                    shown(look.value),
+                    t.quality.sharpWord[look.sharp],
+                    shown(look.lines.blurred),
+                    shown(look.lines.soft)
+                  )}
+                </p>
+              );
+            })}
             {best && (
               <p className="faint">{best.id === photo.id ? t.quality.sharpest : t.quality.ofBest(share ?? 0)}</p>
             )}

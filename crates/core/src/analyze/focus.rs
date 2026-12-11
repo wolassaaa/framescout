@@ -86,6 +86,24 @@ pub fn edge(image: &RgbImage, areas: &[Area]) -> Option<f64> {
         clamp(cy - half, image_height),
         clamp(cy + half, image_height),
     );
+    edge_in(image, [x0, y0, x1, y1])
+}
+
+/// `edge` over the whole of `image`: the subject's box cut out at preview
+/// size, to judge the subject itself wherever the camera's points fell. On
+/// 120 cars of 3.15 looked at side by side (2026-12-12) a car's lines held
+/// here too: under 2.2 smeared, from 3.2 sharp, unless a fence stood in
+/// front, whose wire reads 5 to 9 over a car blurred behind it. That is
+/// what the CLIP judge (`clip`) is for.
+pub fn edge_whole(image: &RgbImage) -> Option<f64> {
+    edge_in(
+        image,
+        [0, 0, image.width() as usize, image.height() as usize],
+    )
+}
+
+/// `edge` over the pixels `[x0, x1)` by `[y0, y1)`.
+fn edge_in(image: &RgbImage, [x0, y0, x1, y1]: [usize; 4]) -> Option<f64> {
     let (w, h) = (x1.saturating_sub(x0), y1.saturating_sub(y0));
     if w < EDGE_TILE || h < EDGE_TILE {
         return None;
@@ -278,6 +296,14 @@ mod tests {
         assert_eq!(edge(&checks(1, false), &[]), None);
         let flat = RgbImage::from_pixel(256, 256, Rgb([90, 90, 90]));
         assert_eq!(edge(&flat, &[[0.3, 0.3, 0.4, 0.4]]), None);
+    }
+
+    #[test]
+    fn edge_of_a_whole_image_tells_sharp_from_blurred() {
+        let sharp = edge_whole(&checks(1, false)).unwrap();
+        let blurred = edge_whole(&checks(8, false)).unwrap();
+        assert!(sharp > 3.0 && blurred < sharp * 0.75, "{sharp} {blurred}");
+        assert_eq!(edge_whole(&RgbImage::new(16, 16)), None);
     }
 
     #[test]

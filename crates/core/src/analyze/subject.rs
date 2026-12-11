@@ -19,7 +19,7 @@ use super::scorecard::{Category, Found, Kind, Scorecard, Scored};
 
 /// Bumped whenever the detector's use or the scorecard changes, so stored
 /// results are worked out again.
-pub const SUBJECT_VERSION: u32 = 1;
+pub const SUBJECT_VERSION: u32 = 2;
 
 /// What the detector and the scorecard made of one photo.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -34,6 +34,15 @@ pub struct Subject {
     pub area: Option<[f32; 4]>,
     /// Each part's points and what it lost: the reasons for the score.
     pub parts: Vec<Scored>,
+    /// For a car, the CLIP judge's chance that it is sharp rather than
+    /// blurred (`clip::Verdict::sharp`), 0 to 1: the one look a fence in
+    /// front does not fool. `None` when the judge did not run.
+    #[serde(default)]
+    pub sharp: Option<f32>,
+    /// `focus::edge_whole` of the subject's box at preview size: whether
+    /// the subject itself is sharp, wherever the camera's points fell.
+    #[serde(default)]
+    pub edge: Option<f64>,
 }
 
 impl Subject {
@@ -52,6 +61,8 @@ impl Subject {
             score: card.score.round().clamp(0.0, 100.0) as u8,
             area: area.map(share),
             parts: card.parts.clone(),
+            sharp: None,
+            edge: None,
         }
     }
 }
@@ -113,6 +124,18 @@ pub fn model_path(named: Option<&Path>, roots: &[PathBuf]) -> Option<PathBuf> {
         .find(|path| path.is_file())
 }
 
+/// The folder of the CLIP judge's two files (`models\clip-b16`) under the
+/// first of `roots` that has both; `None` when there is none: cars are
+/// then judged without it.
+pub fn clip_path(roots: &[PathBuf]) -> Option<PathBuf> {
+    roots
+        .iter()
+        .map(|root| root.join("models").join("clip-b16"))
+        .find(|folder| {
+            folder.join("vision_model.onnx").is_file() && folder.join("text_model.onnx").is_file()
+        })
+}
+
 /// The detector a model file holds, as it is shown and stored: a path with
 /// "owl" in it is OWLv2, anything else YOLOX.
 pub fn model_name(model: &Path) -> &'static str {
@@ -137,11 +160,12 @@ mod finding {
     use super::{choose, model_name, Subject};
     use crate::analyze::clip::{Clip, Verdict};
     use crate::analyze::detect::{Detection, Detector};
+    use crate::analyze::focus;
     use crate::analyze::owl::Owl;
     use crate::analyze::quality::{measure_frame, Frame};
-    use crate::analyze::scorecard::{scorecard, Found, Inputs, Kind, Scorecard};
+    use crate::analyze::scorecard::{scorecard, Category, Found, Inputs, Kind, Scorecard};
     use crate::analyze::MOTORSPORT;
-    use crate::derive::{fit_long_edge, proxy_of, zoom_source};
+    use crate::derive::{fit_long_edge, proxy_of, zoom_source, DerivedKind};
 
     /// What a racing car may be taken for (COCO has no racing cars).
     pub const VEHICLES: [&str; 7] = [
@@ -229,6 +253,8 @@ mod finding {
         pub zoomed: Option<Frame>,
         /// CLIP's verdict on the close look, when a CLIP judge was given.
         pub clip: Option<Verdict>,
+        /// `focus::edge_whole` of the subject's box at preview size.
+        pub edge: Option<f64>,
         pub detect_time: Duration,
         pub card: Scorecard,
     }
@@ -309,11 +335,19 @@ mod finding {
 
         // The subject's box again, on the larger decode of the photo.
         let mut verdict = None;
+        let mut edge = None;
         let zoomed = subject.and_then(|at| {
             let scale = zoom.width() as f32 / width as f32;
             let part = crop(&zoom, found[at].area.map(|v| v * scale))?;
             // CLIP looks at the full-size crop, in windows of its own.
             verdict = clip.and_then(|clip| clip.judge(&part).ok().flatten());
+            // The edge measure is tuned at preview size.
+            let preview = DerivedKind::Preview.long_edge() as f32;
+            let shrink = (preview / zoom.width().max(zoom.height()) as f32).min(1.0);
+            let long = (part.width().max(part.height()) as f32 * shrink).round() as u32;
+            edge = focus::edge_whole(
+                &fit_long_edge(DynamicImage::ImageRgb8(part.clone()), long.max(1)).to_rgb8(),
+            );
             // No larger than ZOOM_LOOK: a small car is looked at more
             // closely than on the proxy, a car filling the frame is not
             // blown up past what its own size needs, so cars of every size
@@ -348,6 +382,7 @@ mod finding {
             inside,
             zoomed,
             clip: verdict,
+            edge,
             detect_time,
             card,
         })
@@ -355,15 +390,25 @@ mod finding {
 
     /// What the app stores for a photo: its category, score, the subject's
     /// box and the parts of the score. Reads and decodes the source JPEG once.
-    pub fn analyse(finder: &Finder, jpeg: &Path, orientation: u16) -> Result<Subject> {
-        let look = look(finder, None, jpeg, orientation, &|_| {})?;
+    ///
+    /// With a CLIP judge the car's sharpness is judged by it as well: it
+    /// goes into the score's sharpness part and is kept in `Subject::sharp`.
+    pub fn analyse(
+        finder: &Finder,
+        clip: Option<&Clip>,
+        jpeg: &Path,
+        orientation: u16,
+    ) -> Result<Subject> {
+        let look = look(finder, clip, jpeg, orientation, &|_| {})?;
         let area = look.subject.map(|at| look.detections[at].area);
-        Ok(Subject::new(
-            &look.card,
-            area,
-            look.width as f32,
-            look.height as f32,
-        ))
+        let mut subject = Subject::new(&look.card, area, look.width as f32, look.height as f32);
+        // The captions the judge compares are about racing cars.
+        subject.sharp = look
+            .clip
+            .filter(|_| look.card.category == Category::Car)
+            .map(|verdict| verdict.sharp);
+        subject.edge = look.edge;
+        Ok(subject)
     }
 }
 
@@ -454,6 +499,8 @@ mod tests {
                 points: 12.5,
                 lost: 12.5,
             }],
+            sharp: Some(0.5),
+            edge: Some(3.5),
         };
 
         let text = serde_json::to_string(&subject).unwrap();

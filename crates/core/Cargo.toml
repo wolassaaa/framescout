@@ -77,3 +77,7 @@ required-features = ["detector"]
 [[example]]
 name = "subject_recheck"
 required-features = ["detector"]
+
+[[example]]
+name = "clip_probe"
+required-features = ["detector"]

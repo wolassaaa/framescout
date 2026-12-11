@@ -150,6 +150,12 @@ ALTER TABLE measures ADD COLUMN focus_h REAL;
     r#"
 ALTER TABLE measures ADD COLUMN focus_edge REAL;
 "#,
+    // Whether the subject itself is sharp: the CLIP judge's verdict on a
+    // car and the edge measure over the subject's box (subject version 2).
+    r#"
+ALTER TABLE subjects ADD COLUMN sharp REAL;
+ALTER TABLE subjects ADD COLUMN edge REAL;
+"#,
 ];
 
 /// Colour labels, matching Lightroom's names so they can be written to XMP.
@@ -564,10 +570,7 @@ impl Library {
         let listed: Vec<(Photo, String)> = {
             let db = self.reader();
             let mut statement = db.prepare(PHOTOS_SELECT)?;
-            let rows = statement.query_map(
-                params![shoot_id, MEASURE_VERSION, SUBJECT_VERSION],
-                photo_from_row,
-            )?;
+            let rows = statement.query_map(params![shoot_id, MEASURE_VERSION], photo_from_row)?;
             rows.collect::<rusqlite::Result<_>>()?
         };
         // The cache is looked at after the database is let go: thousands of
@@ -617,13 +620,14 @@ impl Library {
         let area = subject.area.map(|area| area.map(f64::from));
         self.db().execute(
             "INSERT INTO subjects (photo_id, derive_key, version, model, category, score,
-                                   box_x, box_y, box_w, box_h, parts)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                                   box_x, box_y, box_w, box_h, parts, sharp, edge)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
              ON CONFLICT(photo_id) DO UPDATE SET derive_key = excluded.derive_key,
                 version = excluded.version, model = excluded.model,
                 category = excluded.category, score = excluded.score,
                 box_x = excluded.box_x, box_y = excluded.box_y,
-                box_w = excluded.box_w, box_h = excluded.box_h, parts = excluded.parts",
+                box_w = excluded.box_w, box_h = excluded.box_h, parts = excluded.parts,
+                sharp = excluded.sharp, edge = excluded.edge",
             params![
                 job.photo_id,
                 job.derive_key,
@@ -636,6 +640,8 @@ impl Library {
                 area.map(|area| area[2]),
                 area.map(|area| area[3]),
                 serde_json::to_string(&subject.parts)?,
+                subject.sharp.map(f64::from),
+                subject.edge,
             ],
         )?;
         Ok(())
@@ -907,18 +913,19 @@ const SHOOT_SELECT: &str = "SELECT s.id, s.root, s.name, s.imported_at, s.raw_on
 const DB_BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// A shoot's photos in capture order with their current measures and
-/// subject; `?1` is the shoot, `?2` the measure version, `?3` the subject
-/// version.
+/// subject; `?1` is the shoot, `?2` the measure version. A subject from an
+/// earlier version of the analysis is shown until the photo is looked at
+/// again (`subjects_pending`), so a new version does not blank a shoot.
 const PHOTOS_SELECT: &str = "SELECT photos.id, shoot_id, jpeg_path, raw_path, file_size, photos.derive_key, captured_at, camera, lens,
                     focal_length, exposure_time, aperture, iso, width, height, orientation,
                     flag, rating, color, m.peak, m.whole, m.shadow_clip, m.highlight_clip, m.crisp,
                     s.category, s.score, s.box_x, s.box_y, s.box_w, s.box_h, s.parts, m.focus,
-                    m.focus_x, m.focus_y, m.focus_w, m.focus_h, m.focus_edge
+                    m.focus_x, m.focus_y, m.focus_w, m.focus_h, m.focus_edge, s.sharp, s.edge
              FROM photos
              LEFT JOIN measures m ON m.photo_id = photos.id
                 AND m.derive_key = photos.derive_key AND m.version = ?2
              LEFT JOIN subjects s ON s.photo_id = photos.id
-                AND s.derive_key = photos.derive_key AND s.version = ?3
+                AND s.derive_key = photos.derive_key
              WHERE shoot_id = ?1 AND recycled_batch IS NULL
              ORDER BY captured_at IS NULL, captured_at, jpeg_path";
 
@@ -970,6 +977,8 @@ fn photo_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<(Photo, String)> 
                     _ => None,
                 },
                 parts: serde_json::from_str(&parts).ok()?,
+                sharp: side(37).map(|sharp| sharp as f32),
+                edge: side(38),
             })
         });
     Ok((
@@ -1604,6 +1613,8 @@ mod tests {
                 points: 15.0,
                 lost: 15.0,
             }],
+            sharp: Some(0.5),
+            edge: Some(3.5),
         }
     }
 

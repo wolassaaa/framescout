@@ -41,7 +41,8 @@ function QualityBadge({ photo, picks }: { photo: Photo; picks: Map<string, Sugge
   const suggestion = picks.get(photo.id);
   if (pick && suggestion) {
     const names = suggestion.measures.map((measure) => t.measures[measure]);
-    const why = t.quality.pickWhy(pick, suggestion.rank, suggestion.size, names, suggestion.off, suggestion.sharp);
+    const said = suggestion.sharp && suggestion.by ? t.review.sharpBy[suggestion.by][suggestion.sharp] : "";
+    const why = t.quality.pickWhy(pick, suggestion.rank, suggestion.size, names, suggestion.off, suggestion.sharp, said);
     const blurred = pick === "drop" && suggestion.sharp === "blurred";
     return (
       <span className={`quality-badge is-pick-${pick}`} title={measured ? `${why} · ${measured}` : why}>

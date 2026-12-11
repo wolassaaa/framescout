@@ -1,6 +1,6 @@
 import type { Photo } from "../api";
 import { burstsOf, keepFor, ranked } from "./burstReview";
-import { rankBurst, rankKeys, sharpAtFocus, type Measure, type Sharp } from "./rank";
+import { rankBurst, rankKeys, worstLook, type Measure, type Sharp, type SharpLook } from "./rank";
 import { suggestionStands } from "./sharpness";
 
 /**
@@ -23,8 +23,10 @@ export interface Suggestion {
   value: number | null;
   /** The camera's AF box missed the subject. */
   off: boolean;
-  /** How sharp it is where the camera focused; null when unknown. */
+  /** How sharp the frame is (`rank.howSharp`); null when unknown. */
   sharp: Sharp | null;
+  /** The look that says so. */
+  by: SharpLook | null;
 }
 
 /** A tag for every frame that has a measure; frames not measured yet have none. */
@@ -39,13 +41,14 @@ export function suggestions(photos: Photo[]): Map<string, Suggestion> {
       const size = burst.length;
       const value = ranking.value.get(photo.id) ?? null;
       const off = ranking.off.has(photo.id);
-      const sharp = sharpAtFocus(photo);
+      const worst = worstLook(photo);
+      const [sharp, by] = [worst?.sharp ?? null, worst?.look ?? null];
       if (photo.score?.verdict === "reject") {
-        result.set(photo.id, { pick: "drop", rank, size, measures: [], value, off, sharp });
+        result.set(photo.id, { pick: "drop", rank, size, measures: [], value, off, sharp, by });
         return;
       }
       const pick: Pick = rank >= keep ? "drop" : rank === 0 ? "best" : "second";
-      result.set(photo.id, { pick, rank, size, measures: ranking.measures, value, off, sharp });
+      result.set(photo.id, { pick, rank, size, measures: ranking.measures, value, off, sharp, by });
     });
   }
   return result;

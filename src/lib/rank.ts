@@ -47,12 +47,69 @@ export function edgeLines(photo: Pick<Photo, "subject">): { blurred: number; sof
 
 export type Sharp = "blurred" | "soft" | "sharp";
 
-/** How sharp the frame is where the camera focused; null when unknown. */
-export function sharpAtFocus(photo: Pick<Photo, "score" | "subject">): Sharp | null {
-  const edge = photo.score?.focusEdge;
-  if (typeof edge !== "number") return null;
-  const lines = edgeLines(photo);
-  return edge < lines.blurred ? "blurred" : edge < lines.soft ? "soft" : "sharp";
+/**
+ * The CLIP judge's chance that a car is sharp (`Subject.sharp`): under
+ * `blurred` the car is blurred, under `soft` doubtful. On 120 cars of 3.15
+ * looked at side by side (2026-12-12): of the 40 under 0.36 all but three
+ * were smeared, out of focus or behind a fence the camera had focused on
+ * (the three: one small car, two usable behind a fence); 0.36 to 0.42 were
+ * mixed; of the 40 above 0.51 all were sharp but two slightly smeared ones,
+ * which the edge measure over the car reads under its lines.
+ */
+export const JUDGE_LINES = { blurred: 0.36, soft: 0.42 } as const;
+
+/**
+ * The looks at whether a frame is sharp, each catching what another misses:
+ * - `judge`: the CLIP judge on a car. Sees through a fence, where both
+ *   edge measures read the wire; misses a slight smear.
+ * - `body`: the edge measure over the car's box. Reads the car itself
+ *   wherever the camera's points fell; fooled by a fence in front.
+ * - `focus`: the edge measure at the camera's AF points.
+ */
+export type SharpLook = "judge" | "body" | "focus";
+
+export interface SharpRead {
+  look: SharpLook;
+  value: number;
+  sharp: Sharp;
+  lines: { blurred: number; soft: number };
+}
+
+const SHARPS: Sharp[] = ["blurred", "soft", "sharp"];
+
+/**
+ * Every look at the frame's sharpness there is. A car is judged on the car:
+ * when the camera's points are off it, what they read is left out.
+ */
+export function sharpLooks(photo: Pick<Photo, "score" | "subject">): SharpRead[] {
+  const looks: SharpRead[] = [];
+  const add = (look: SharpLook, value: number | null | undefined, lines: { blurred: number; soft: number }) => {
+    if (typeof value !== "number") return;
+    looks.push({ look, value, lines, sharp: value < lines.blurred ? "blurred" : value < lines.soft ? "soft" : "sharp" });
+  };
+  if (photo.subject?.category === "car") {
+    add("judge", photo.subject.sharp, JUDGE_LINES);
+    add("body", photo.subject.edge, EDGE_LINES.car);
+  }
+  if (!(looks.length && focusOffSubject(photo))) add("focus", photo.score?.focusEdge, edgeLines(photo));
+  return looks;
+}
+
+/** The look that reads the frame worst, the first of them; null when there is none. */
+export function worstLook(photo: Pick<Photo, "score" | "subject">): SharpRead | null {
+  let worst: SharpRead | null = null;
+  for (const look of sharpLooks(photo)) {
+    if (!worst || SHARPS.indexOf(look.sharp) < SHARPS.indexOf(worst.sharp)) worst = look;
+  }
+  return worst;
+}
+
+/**
+ * How sharp the frame is: the worst its looks read, since the car has to
+ * be sharp and the camera has to have focused on it. Null when unknown.
+ */
+export function howSharp(photo: Pick<Photo, "score" | "subject">): Sharp | null {
+  return worstLook(photo)?.sharp ?? null;
 }
 
 /** Sharpness at or under an eighth of the burst's best counts 0 (log scale between). */
@@ -133,7 +190,7 @@ export function rankBurst(burst: Photo[]): Ranking {
     const off = measures.includes("subject") && focusOffSubject(photo);
     if (off) ranking.off.add(photo.id);
     if (measures.includes("subject") && photo.subject!.score < WEAK_SUBJECT) ranking.weak.add(photo.id);
-    if (sharpAtFocus(photo) === "blurred") ranking.blurred.add(photo.id);
+    if (howSharp(photo) === "blurred") ranking.blurred.add(photo.id);
     const looks: Record<Measure, number> = {
       focus: shareOfBest(photo.score?.focus ?? 0, bestFocus),
       subject: (photo.subject?.score ?? 0) / 100,

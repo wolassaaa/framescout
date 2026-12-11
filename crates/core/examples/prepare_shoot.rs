@@ -90,7 +90,7 @@ fn main() -> anyhow::Result<()> {
 
     // Thumbnails, previews and quick scores. With the cache's drive short of
     // room, thumbnails only, as the app does.
-    let previews = eager_previews(library.cache_free_space());
+    let previews = eager_previews(library.cache_free_space(&folder));
     if !previews {
         println!("the cache's drive is short of room: thumbnails only, previews when shown");
     }
@@ -132,6 +132,10 @@ fn main() -> anyhow::Result<()> {
     let jobs = library.subjects_pending(&shoot.id, name)?;
     let loading = Instant::now();
     let finder = Finder::load(&model)?;
+    // The CLIP judge, when its files are beside the detector's.
+    let clip = framescout_core::analyze::subject::clip_path(&roots)
+        .and_then(|folder| framescout_core::analyze::clip::Clip::load(&folder).ok());
+    eprintln!("CLIP judge: {}", if clip.is_some() { "on" } else { "off" });
     println!(
         "model: {name} ({}), loaded in {:.1} s; {} photos to look at",
         model.display(),
@@ -144,7 +148,7 @@ fn main() -> anyhow::Result<()> {
     let pending = jobs.len();
     pool.install(|| {
         jobs.par_iter().for_each(|job| {
-            match analyse(&finder, &job.jpeg, job.orientation)
+            match analyse(&finder, clip.as_ref(), &job.jpeg, job.orientation)
                 .and_then(|subject| library.store_subject(job, name, &subject))
             {
                 Ok(()) => {}

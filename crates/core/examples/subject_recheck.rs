@@ -73,6 +73,10 @@ fn main() -> anyhow::Result<()> {
     );
 
     let finder = Finder::load(&model)?;
+    // The CLIP judge, when its files are beside the detector's.
+    let clip = framescout_core::analyze::subject::clip_path(&roots)
+        .and_then(|folder| framescout_core::analyze::clip::Clip::load(&folder).ok());
+    eprintln!("CLIP judge: {}", if clip.is_some() { "on" } else { "off" });
     println!(
         "{} ({}) on {}",
         finder.name(),
@@ -92,11 +96,16 @@ fn main() -> anyhow::Result<()> {
         photos
             .par_iter()
             .map(|photo| {
-                analyse(&finder, Path::new(&photo.jpeg_path), photo.meta.orientation)
-                    .inspect_err(|_| {
-                        failed.fetch_add(1, Ordering::Relaxed);
-                    })
-                    .ok()
+                analyse(
+                    &finder,
+                    clip.as_ref(),
+                    Path::new(&photo.jpeg_path),
+                    photo.meta.orientation,
+                )
+                .inspect_err(|_| {
+                    failed.fetch_add(1, Ordering::Relaxed);
+                })
+                .ok()
             })
             .collect()
     });

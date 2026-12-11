@@ -104,7 +104,7 @@ export const t = {
     },
     qualityCount: (count: number) => ` (${count.toLocaleString()})`,
     pickTitle: "按评分给每张打的建议标签。只是建议：筛出来后按 P / X 才算数，Ctrl+A 可全选当前看到的。",
-    pick: { all: "建议：全部", best: "最佳", second: "次佳", drop: "建议淘汰", blurred: "其中对焦处糊" },
+    pick: { all: "建议：全部", best: "最佳", second: "次佳", drop: "建议淘汰", blurred: "其中糊的" },
     order: { time: "按时间", "soft-first": "最糊的在前", "sharp-first": "最清晰的在前" },
     stack: "叠放连拍",
     autoAdvance: "标记后下一张",
@@ -289,8 +289,16 @@ export const t = {
     by: (names: string[]) =>
       names.length ? `按${names.join("、")}${names.length > 1 ? "综合" : ""}排序` : "还没有能比的测量",
     looks: (focus: string, subject: string, sharpness: string) => `对焦点 ${focus} · 主体 ${subject} · 最清晰处 ${sharpness}`,
-    sharp: { blurred: "对焦处糊", soft: "对焦处偏软", sharp: "对焦处清楚" },
-    edge: (value: string) => `锐度 ${value}`,
+    sharpBy: {
+      judge: { blurred: "车是糊的（模型判断）", soft: "车偏软（模型判断）", sharp: "车清楚" },
+      body: { blurred: "车身糊", soft: "车身偏软", sharp: "车身清楚" },
+      focus: { blurred: "对焦处糊", soft: "对焦处偏软", sharp: "对焦处清楚" }
+    },
+    lookValue: {
+      judge: (value: string) => `模型 ${value}`,
+      body: (value: string) => `车身 ${value}`,
+      focus: (value: string) => `对焦处 ${value}`
+    },
     focusOff: "对焦框和检测到的主体不在一处：看两个框，判断是相机还是检测模型看错了",
     focusBox: "相机记下的合焦对焦点",
     keep: "留",
@@ -323,8 +331,8 @@ export const t = {
       mixed: "拿不准：要留的几张主体不一样",
       otherSubject: "拿不准：要淘汰的里面有另一个主体的好照片",
       disagree: "拿不准：三种检测对要留的照片看法不一致",
-      allBlurred: "拿不准：整组对焦处都糊，建议全部淘汰，看一眼再定",
-      soft: "拿不准：要留的有一张对焦处偏软",
+      allBlurred: "拿不准：整组都糊，建议全部淘汰，看一眼再定",
+      soft: "拿不准：要留的有一张偏软",
       touched: "这组里有手动定过的照片"
     },
     clear: "明确：要留的几张都是好照片"
@@ -381,9 +389,10 @@ export const t = {
     pending: "还在测量。缩略图生成时一起算，不用等。",
     sharpness: "最清晰处",
     focus: "对焦点",
-    edge: (value: string, sharp: string, subject: string, blurred: number, soft: number) =>
-      `对焦处锐度 ${value}（${sharp}；${subject}低于 ${blurred} 算糊，${soft} 以上算清楚）`,
-    edgeSubject: { car: "车", other: "人和其他" },
+    look: (name: string, value: string, sharp: string, blurred: string, soft: string) =>
+      `${name} ${value}（${sharp}；低于 ${blurred} 算糊，${soft} 以上算清楚）`,
+    lookName: { judge: "模型看车清不清楚", body: "车身边缘锐度", focus: "对焦处锐度" },
+    sharpWord: { blurred: "糊", soft: "偏软", sharp: "清楚" },
     noFocus: "相机没有记下合焦的对焦点（不是佳能，或没对上焦）",
     whole: "整幅",
     sharpest: "本组连拍里最清晰的一张",
@@ -401,23 +410,26 @@ export const t = {
     badge: { review: "存疑" },
     pick: { best: "最佳", second: "次佳", drop: "淘汰" },
     blurredTag: "糊",
+    softTag: "偏软",
     pickWhy: (
       pick: "best" | "second" | "drop",
       rank: number,
       size: number,
       names: string[],
       off: boolean,
-      sharp: "blurred" | "soft" | "sharp" | null
+      sharp: "blurred" | "soft" | "sharp" | null,
+      /** What the look that judged it says, as `review.sharpBy` words it. */
+      said: string
     ) =>
       names.length === 0
         ? "清晰度速检判为废片，建议淘汰"
         : sharp === "blurred"
-          ? "对焦处糊（不管同组排第几），建议淘汰"
+          ? `${said}（不管同组排第几），建议淘汰`
           : (size === 1
               ? "单张，没有同组可比"
               : `同组 ${size} 张里排第 ${rank + 1}（按${names.join("、")}${names.length > 1 ? "综合" : ""}）` +
                 (pick === "drop" ? "，排在要留的几张之后，建议淘汰" : pick === "best" ? "，组内最佳" : "，建议一起留")) +
-            (sharp === "soft" ? "；对焦处偏软" : "") +
+            (sharp === "soft" ? `；${said}` : "") +
             (off ? "；对焦框和检测到的主体不在一处" : ""),
     measured: (done: number, total: number) => `清晰度 ${done.toLocaleString()} / ${total.toLocaleString()}`
   },

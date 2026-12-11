@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { Photo, Score, Subject } from "../api";
 import { keepFor, opened } from "./burstReview";
 import { matches, defaultFilters } from "./filters";
-import { EDGE_LINES, sharpAtFocus } from "./rank";
+import { EDGE_LINES, JUDGE_LINES, howSharp, sharpLooks, worstLook } from "./rank";
 import { pickCounts, suggestions } from "./suggest";
 import { triage } from "./triage";
 
@@ -35,15 +35,44 @@ const frame = (focus: number, edge: number | null, subjectScore = 95): Photo =>
 describe("blur where the camera focused", () => {
   it("reads the edge measure as blurred, soft or sharp, a car on its own lines", () => {
     const { car, other } = EDGE_LINES;
-    expect(sharpAtFocus(frame(100, car.blurred - 0.1))).toBe("blurred");
-    expect(sharpAtFocus(frame(100, car.soft - 0.1))).toBe("soft");
-    expect(sharpAtFocus(frame(100, car.soft))).toBe("sharp");
-    expect(sharpAtFocus(frame(100, null))).toBe(null);
+    expect(howSharp(frame(100, car.blurred - 0.1))).toBe("blurred");
+    expect(howSharp(frame(100, car.soft - 0.1))).toBe("soft");
+    expect(howSharp(frame(100, car.soft))).toBe("sharp");
+    expect(howSharp(frame(100, null))).toBe(null);
     const face = (edge: number) => ({ ...frame(100, edge), subject: { category: "people", score: 95 } }) as Photo;
-    expect(sharpAtFocus(face(other.blurred - 0.1))).toBe("blurred");
-    expect(sharpAtFocus(face(car.blurred))).toBe("sharp");
+    expect(howSharp(face(other.blurred - 0.1))).toBe("blurred");
+    expect(howSharp(face(car.blurred))).toBe("sharp");
     // Nothing detected yet: the lower lines, so nothing is called blurred too soon.
-    expect(sharpAtFocus({ ...frame(100, 2.0), subject: null } as Photo)).toBe("soft");
+    expect(howSharp({ ...frame(100, 2.0), subject: null } as Photo)).toBe("soft");
+  });
+
+  it("calls a car blurred when the car is, however sharp it reads where the camera focused", () => {
+    const car = (subject: Partial<Subject>, edge: number | null = 6): Photo => {
+      const photo = frame(100, edge);
+      return { ...photo, subject: { ...photo.subject!, ...subject } } as Photo;
+    };
+    // A fence the camera focused on: sharp wire at the points and over the car, and the judge sees the car.
+    const fenced = car({ sharp: JUDGE_LINES.blurred - 0.01, edge: 7 });
+    expect(howSharp(fenced)).toBe("blurred");
+    expect(worstLook(fenced)!.look).toBe("judge");
+    // A slight smear the judge lets through: the edge measure over the car reads it.
+    const smeared = car({ sharp: 0.6, edge: EDGE_LINES.car.blurred - 0.1 });
+    expect(howSharp(smeared)).toBe("blurred");
+    expect(worstLook(smeared)!.look).toBe("body");
+    expect(howSharp(car({ sharp: JUDGE_LINES.soft - 0.01, edge: 7 }))).toBe("soft");
+    expect(howSharp(car({ sharp: 0.6, edge: 5 }))).toBe("sharp");
+    // The camera's points off the car: what they read does not count against a sharp car...
+    const off = { score: { focusBox: [0.05, 0.05, 0.02, 0.02] } };
+    const missed = car({ sharp: 0.6, edge: 5 }, 0.5);
+    const elsewhere = { ...missed, score: { ...missed.score!, ...off.score } } as Photo;
+    expect(howSharp(elsewhere)).toBe("sharp");
+    expect(sharpLooks(elsewhere).map((look) => look.look)).toEqual(["judge", "body"]);
+    // ...but they are all there is until the car has been looked at.
+    const unseen = { ...elsewhere, subject: { ...elsewhere.subject!, sharp: null, edge: null } } as Photo;
+    expect(howSharp(unseen)).toBe("blurred");
+    // The judge's captions and the car's lines are about cars: people are read at the points only.
+    const face = { ...car({ sharp: 0.1, edge: 1 }), subject: { category: "people", score: 90, sharp: 0.1, edge: 1 } };
+    expect(howSharp(face as Photo)).toBe("sharp");
   });
 
   it("ranks a blurred frame last even when its texture scores highest", () => {

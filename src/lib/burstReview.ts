@@ -1,6 +1,6 @@
 import type { Photo } from "../api";
 import { marksOf, type Flag, type MarkChange } from "./marks";
-import { measuresOf, rankBurst, rankKeys, sharpAtFocus, type Measure } from "./rank";
+import { measuresOf, rankBurst, rankKeys, howSharp, type Measure } from "./rank";
 
 /** A decision made by hand for one frame while its burst is reviewed. */
 export type Manual = "keep" | "reject";
@@ -16,7 +16,7 @@ export function defaultKeep(size: number): number {
  * throughout keeps none: the person sees it, as an uncertain burst.
  */
 export function keepFor(burst: Photo[]): number {
-  const usable = burst.filter((photo) => sharpAtFocus(photo) !== "blurred").length;
+  const usable = burst.filter((photo) => howSharp(photo) !== "blurred").length;
   return Math.min(defaultKeep(burst.length), usable);
 }
 
