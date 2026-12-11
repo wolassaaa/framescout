@@ -170,6 +170,22 @@ export function focusOffSubject(photo: Pick<Photo, "score" | "subject">): boolea
   return fx + fw <= left || fx >= right || fy + fh <= top || fy >= bottom;
 }
 
+/**
+ * The share of a burst's frames that must be cars the judge has looked at
+ * for the judge to rank it, once the detector has seen them all. In a burst
+ * of cars the odd frame is one the car had left or someone walked into (6
+ * of 73 bursts with cars in 1,200 frames of 3.14 and 3.15, 2026-12-12); it
+ * counts nothing on the judge's look, and a good frame of another subject
+ * still makes the burst uncertain.
+ */
+const JUDGED_SHARE = 0.7;
+
+/** The judge's chance that the frame's car is sharp; undefined when it is not a car or the judge has not looked. */
+function judgeOf(photo: Pick<Photo, "subject">): number | undefined {
+  const sharp = photo.subject?.category === "car" ? photo.subject.sharp : undefined;
+  return typeof sharp === "number" ? sharp : undefined;
+}
+
 /** The judge's chance on the scale the mean uses: 0 at the line under which a car is blurred, 1 at `JUDGE_FULL`. */
 function judgeShare(sharp: number | null | undefined): number {
   if (typeof sharp !== "number") return 0;
@@ -189,8 +205,10 @@ export function measuresOf(burst: Photo[]): Measure[] {
   if (!frames.length) return [];
   const measured = frames.every((photo) => photo.score);
   return MEASURES.filter((measure) => {
-    if (measure === "judge")
-      return frames.every((photo) => photo.subject?.category === "car" && typeof photo.subject.sharp === "number");
+    if (measure === "judge") {
+      const judged = frames.filter((photo) => typeof judgeOf(photo) === "number").length;
+      return frames.every((photo) => photo.subject) && judged >= JUDGED_SHARE * frames.length;
+    }
     if (measure === "subject") return frames.every((photo) => photo.subject);
     if (measure === "sharpness") return measured;
     return measured && frames.some((photo) => typeof photo.score?.focus === "number");
@@ -238,7 +256,7 @@ export function rankBurst(burst: Photo[]): Ranking {
     if (sharp === "blurred") ranking.blurred.add(photo.id);
     if (sharp === "soft") ranking.soft.add(photo.id);
     const looks: Record<Measure, number> = {
-      judge: judgeShare(photo.subject?.sharp),
+      judge: judgeShare(judgeOf(photo)),
       focus: shareOfBest(photo.score?.focus ?? 0, bestFocus),
       subject: (photo.subject?.score ?? 0) / 100,
       sharpness: shareOfBest(photo.score?.sharpness ?? 0, bestSharpness)

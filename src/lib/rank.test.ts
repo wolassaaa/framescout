@@ -42,8 +42,14 @@ describe("ranking by the looks a burst has", () => {
     expect(measuresOf([textured, clean])).toEqual(["judge", "focus", "subject", "sharpness"]);
     const ranking = rankBurst([textured, clean]);
     expect(ranking.value.get(clean.id)!).toBeGreaterThan(ranking.value.get(textured.id)!);
-    // One frame the judge has not seen, and the burst is ranked without it.
+    // Half the frames are not the judge's, and the burst is ranked without it.
     expect(measuresOf([textured, frame(100, 400)])).toEqual(["focus", "subject", "sharpness"]);
+    // One stray frame in a burst of cars does not take the judge away, and does not come first.
+    const stray = { ...frame(100, 3000), subject: { category: "people", score: 100, box: [0.4, 0.4, 0.2, 0.2], parts: [] } };
+    const cars = [judged(0.7, 500), judged(0.8, 400), judged(0.75, 450), stray as unknown as Photo];
+    expect(measuresOf(cars)).toContain("judge");
+    const mixed = rankBurst(cars);
+    expect(mixed.value.get(cars[1].id)!).toBeGreaterThan(mixed.value.get(stray.id)!);
   });
 
   it("lets the focus break a tie the detector cannot", () => {
