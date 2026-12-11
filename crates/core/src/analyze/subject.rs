@@ -17,9 +17,9 @@ use serde::{Deserialize, Serialize};
 
 use super::scorecard::{Category, Found, Kind, Scorecard, Scored};
 
-/// Bumped whenever the detector's use or the scorecard changes, so stored
-/// results are worked out again.
-pub const SUBJECT_VERSION: u32 = 2;
+/// Bumped whenever the detector's use, the judge's captions or the scorecard
+/// changes, so stored results are worked out again.
+pub const SUBJECT_VERSION: u32 = 3;
 
 /// What the detector and the scorecard made of one photo.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

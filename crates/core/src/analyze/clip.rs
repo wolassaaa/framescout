@@ -3,7 +3,8 @@
 //! ("a sharp photo of a racing car" against "a blurry photo of a racing
 //! car"), as CLIP-IQA (Wang et al., 2023) judges image quality without
 //! training. Unlike the pixel measures it is not fooled by a sharp fence in
-//! front of a blurred car, nor by a smooth livery with few edges.
+//! front of a blurred car (one pair of captions asks just that), nor by a
+//! smooth livery with few edges.
 //!
 //! The model is OpenAI's CLIP ViT-B/16 (MIT-licensed code and weights) in
 //! Xenova's ONNX export, as two files: `vision_model.onnx` and
@@ -38,7 +39,14 @@ const WINDOW: u32 = 448;
 const MAX_WINDOWS: usize = 6;
 
 /// Pairs of (good, bad) captions as CLIP token ids.
-const PAIRS: [(&[i64], &[i64]); 3] = [
+///
+/// The last pair is for the car behind a fence the camera focused on: the
+/// car is only slightly soft, and the first three read it as they read a
+/// sharp car. On frames of two shoots labelled by eye (2026-12-12; 70 sharp
+/// and 73 blurred, a random sharp one ranked above a random blurred one)
+/// the four pairs are right 0.93 of the time where the three are 0.89, and
+/// of eleven fence-focused cars none reads surely sharp where two did.
+const PAIRS: [(&[i64], &[i64]); 4] = [
     (
         // "a sharp photo of a racing car"
         &[49406, 320, 8157, 1125, 539, 320, 3699, 1615, 49407],
@@ -59,6 +67,14 @@ const PAIRS: [(&[i64], &[i64]); 3] = [
         // "a photo of a racing car with motion blur"
         &[
             49406, 320, 1125, 539, 320, 3699, 1615, 593, 7860, 27976, 49407,
+        ],
+    ),
+    (
+        // "a racing car in focus"
+        &[49406, 320, 3699, 1615, 530, 4353, 49407],
+        // "a blurry racing car behind a wire fence in focus"
+        &[
+            49406, 320, 21977, 3699, 1615, 2403, 320, 7794, 12679, 530, 4353, 49407,
         ],
     ),
 ];

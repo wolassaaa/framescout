@@ -52,14 +52,20 @@ export type Sharp = "blurred" | "soft" | "sharp";
  * `blurred` the car is blurred; under `soft` the judge cannot tell, and
  * the frame is not preferred to one it is sure of.
  *
- * Looked at on 3.15 (2026-12-12), cars the edge measure over the box
- * calls sharp, so the judge alone decides: 72 frames under 0.36, not used
- * to set the line, were all smeared, out of focus or behind a fence the
- * camera had focused on, but for three usable ones. Of 48 between 0.36
- * and 0.50 about half were blurred (most behind a focused fence) and half
- * sharp: no line parts them. Of 24 above 0.50 all were sharp.
+ * `blurred` was set on 143 cars of 3.15 and 3.13 labelled by eye
+ * (2026-12-12), drawn evenly across the judge's range from cars the edge
+ * measure over the box calls sharp, so the judge alone decides: of 53
+ * under 0.36, 48 were blurred (smeared, out of focus, or behind a fence
+ * the camera had focused on); of 40 between 0.36 and 0.48, 23 were, and
+ * no line parts them.
+ *
+ * `soft` was 0.48 on those labels (2 of 50 above it blurred), and was
+ * raised after a look at 96 cars nobody had seen, drawn from both shoots
+ * once they were judged again: between 0.48 and 0.56 a third were still
+ * smeared by panning (8 of 24, 4 more too small to call); above 0.56,
+ * 1 of 24 was.
  */
-export const JUDGE_LINES = { blurred: 0.36, soft: 0.5 } as const;
+export const JUDGE_LINES = { blurred: 0.36, soft: 0.56 } as const;
 
 /**
  * The looks at whether a frame is sharp, each catching what another misses:
