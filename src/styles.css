@@ -1414,6 +1414,11 @@ kbd {
 
 /* ---------- Filter bar ---------- */
 
+/* The filter bar and, when open, the row of collections: one row of the workspace. */
+.filters {
+  min-width: 0;
+}
+
 .filterbar {
   display: flex;
   align-items: center;

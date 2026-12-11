@@ -78,6 +78,17 @@ export function FilterBar(props: FilterBarProps) {
         </div>
       )}
 
+      {props.collections > 0 && (
+        <button
+          className={`flag-tab collections-toggle${filters.collection ? " is-on" : ""}`}
+          aria-pressed={props.collectionsOpen}
+          title={t.collections.title}
+          onClick={() => props.onCollections(!props.collectionsOpen)}
+        >
+          {t.collections.button(props.collections)}
+        </button>
+      )}
+
       <div className="star-filter" title={t.filters.stars}>
         {[1, 2, 3, 4, 5].map((stars) => (
           <button
@@ -156,17 +167,6 @@ export function FilterBar(props: FilterBarProps) {
             ))}
           </select>
         </>
-      )}
-
-      {props.collections > 0 && (
-        <button
-          className={`flag-tab collections-toggle${filters.collection ? " is-on" : ""}`}
-          aria-pressed={props.collectionsOpen}
-          title={t.collections.title}
-          onClick={() => props.onCollections(!props.collectionsOpen)}
-        >
-          {t.collections.button(props.collections)}
-        </button>
       )}
 
       {props.filtering && (

@@ -973,34 +973,36 @@ export function App() {
             )}
           </header>
 
-          <FilterBar
-            filters={filters}
-            counts={counts}
-            quality={quality}
-            picks={pickTotals}
-            shown={items.length}
-            cameras={cameras}
-            lenses={lenses}
-            filtering={isFiltering(filters)}
-            collections={collections.length}
-            collectionsOpen={collectionsOpen}
-            onCollections={setCollectionsOpen}
-            selected={selection.size}
-            autoAdvance={autoAdvance}
-            onChange={setFilters}
-            onReset={() => setFilters((value) => ({ ...defaultFilters, stack: value.stack, order: value.order }))}
-            onAutoAdvance={setAutoAdvance}
-            onClearSelection={() => setSelection(new Set())}
-          />
-          {collectionsOpen && (
-            <Collections
-              collections={collections}
-              within={within}
-              photoById={photoById}
-              isReady={isReady}
-              onChoose={(collection) => setFilters((value) => ({ ...value, collection }))}
+          <div className="filters">
+            <FilterBar
+              filters={filters}
+              counts={counts}
+              quality={quality}
+              picks={pickTotals}
+              shown={items.length}
+              cameras={cameras}
+              lenses={lenses}
+              filtering={isFiltering(filters)}
+              collections={collections.length}
+              collectionsOpen={collectionsOpen}
+              onCollections={setCollectionsOpen}
+              selected={selection.size}
+              autoAdvance={autoAdvance}
+              onChange={setFilters}
+              onReset={() => setFilters((value) => ({ ...defaultFilters, stack: value.stack, order: value.order }))}
+              onAutoAdvance={setAutoAdvance}
+              onClearSelection={() => setSelection(new Set())}
             />
-          )}
+            {collectionsOpen && (
+              <Collections
+                collections={collections}
+                within={within}
+                photoById={photoById}
+                isReady={isReady}
+                onChoose={(collection) => setFilters((value) => ({ ...value, collection }))}
+              />
+            )}
+          </div>
 
           <main className="stage">
             {photos.length === 0 ? (
