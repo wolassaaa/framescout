@@ -103,8 +103,8 @@ export const t = {
       reject: "只看建议淘汰的"
     },
     qualityCount: (count: number) => ` (${count.toLocaleString()})`,
-    pickTitle: "按评分给每张打的建议标签。只是建议：筛出来后按 P / X 才算数，Ctrl+A 可全选当前看到的。",
-    pick: { all: "建议：全部", best: "最佳", second: "次佳", drop: "建议淘汰", blurred: "其中糊的" },
+    pickTitle: "按评分给每张打的建议标签。只是建议：筛出来后按 P / X 才算数，Ctrl+A 可全选当前看到的。带“？”的是建议留、但清不清楚拿不准的（偏软，或模型分不清），“其中拿不准”把它们筛出来给你看一眼。",
+    pick: { all: "建议：全部", best: "最佳", second: "次佳", unsure: "其中拿不准", drop: "建议淘汰", blurred: "其中糊的" },
     order: { time: "按时间", "soft-first": "最糊的在前", "sharp-first": "最清晰的在前" },
     stack: "叠放连拍",
     autoAdvance: "标记后下一张",
@@ -419,6 +419,8 @@ export const t = {
     blurredTag: "糊",
     softTag: "偏软",
     doubtTag: "分不清",
+    /** After 最佳 / 次佳 on a frame that is not surely sharp. */
+    unsureMark: "？",
     pickWhy: (
       pick: "best" | "second" | "drop",
       rank: number,

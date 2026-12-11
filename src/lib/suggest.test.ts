@@ -91,7 +91,7 @@ describe("suggestions", () => {
     frames[1] = { ...frames[1], flag: 1 };
     const picks = suggestions(frames);
     expect(pickOf(frames[1], picks)).toBeNull();
-    expect(pickCounts(frames, picks)).toEqual({ best: 1, second: 0, drop: 0, blurred: 0 });
+    expect(pickCounts(frames, picks)).toEqual({ best: 1, second: 0, drop: 0, blurred: 0, unsure: 0 });
   });
 
   it("filters the shoot down to one tag, and rejecting keeps a frame there", () => {

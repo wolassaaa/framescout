@@ -70,14 +70,24 @@ export function blurredDrop(photo: Photo, picks: Map<string, Suggestion>): boole
   return pickOf(photo, picks) === "drop" && picks.get(photo.id)?.sharp === "blurred";
 }
 
-export type PickCounts = Record<Pick | "blurred", number>;
+/**
+ * A frame tagged to keep that is not surely sharp: soft, or one the judge
+ * cannot tell. The ones worth a look before trusting the tag.
+ */
+export function unsureKeep(photo: Photo, picks: Map<string, Suggestion>): boolean {
+  const pick = pickOf(photo, picks);
+  return (pick === "best" || pick === "second") && picks.get(photo.id)?.sharp === "soft";
+}
+
+export type PickCounts = Record<Pick | "blurred" | "unsure", number>;
 
 export function pickCounts(photos: Photo[], picks: Map<string, Suggestion>): PickCounts {
-  const counts: PickCounts = { best: 0, second: 0, drop: 0, blurred: 0 };
+  const counts: PickCounts = { best: 0, second: 0, drop: 0, blurred: 0, unsure: 0 };
   for (const photo of photos) {
     const pick = pickOf(photo, picks);
     if (pick) counts[pick] += 1;
     if (blurredDrop(photo, picks)) counts.blurred += 1;
+    if (unsureKeep(photo, picks)) counts.unsure += 1;
   }
   return counts;
 }

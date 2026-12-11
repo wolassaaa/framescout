@@ -1364,6 +1364,11 @@ kbd {
   color: var(--label-red);
 }
 
+/* Tagged to keep, but not surely sharp. */
+.quality-badge.is-unsure {
+  color: var(--caution);
+}
+
 .mark-summary {
   display: inline-flex;
   align-items: center;
@@ -1478,6 +1483,10 @@ kbd {
 
 .flag-tab.is-pick-best[aria-selected="true"] .mono {
   color: var(--safe);
+}
+
+.flag-tab.is-pick-unsure[aria-selected="true"] .mono {
+  color: var(--caution);
 }
 
 .flag-tab.is-pick-drop[aria-selected="true"] .mono,

@@ -37,7 +37,7 @@ interface FilterBarProps {
 }
 
 const FLAGS: FlagFilter[] = ["all", "unflagged", "kept", "rejected"];
-const PICKS: PickFilter[] = ["all", "best", "second", "drop", "blurred"];
+const PICKS: PickFilter[] = ["all", "best", "second", "unsure", "drop", "blurred"];
 
 /** Culling filters: decision, stars, colour, camera facts, the quick sharpness pass, burst stacking. */
 export function FilterBar(props: FilterBarProps) {

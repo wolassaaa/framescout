@@ -88,8 +88,16 @@ describe("blur where the camera focused", () => {
     const picks = suggestions(burst);
     expect(picks.get(sure.id)!.pick).toBe("best");
     expect(picks.get(fenced.id)!.by).toBe("judge");
-    // With no frame it is sure of, the doubtful one is still the best there is.
-    expect(opened([fenced, car(0.1, 400)]).order[0]).toBe(fenced.id);
+    // With no frame it is sure of, the doubtful one is still the best there is,
+    // and is counted and filtered as a keep to look at.
+    const doubted = [fenced, car(0.1, 400)];
+    expect(opened(doubted).order[0]).toBe(fenced.id);
+    const doubt = suggestions(doubted);
+    expect(doubt.get(fenced.id)).toMatchObject({ pick: "best", sharp: "soft" });
+    expect(pickCounts(doubted, doubt).unsure).toBe(1);
+    expect(pickCounts(burst, picks).unsure).toBe(0);
+    const unsure = { ...defaultFilters, pick: "unsure" as const };
+    expect(doubted.filter((photo) => matches(photo, unsure, doubt))).toEqual([fenced]);
   });
 
   it("ranks a blurred frame last even when its texture scores highest", () => {
@@ -108,7 +116,8 @@ describe("blur where the camera focused", () => {
       best: 0,
       second: 0,
       drop: 2,
-      blurred: 2
+      blurred: 2,
+      unsure: 0
     });
     const filters = { ...defaultFilters, pick: "blurred" as const };
     expect(burst.every((photo) => matches(photo, filters, picks))).toBe(true);
