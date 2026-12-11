@@ -6,6 +6,7 @@ import {
   inDesktopApp,
   type CacheProgress,
   type Card,
+  type Collection,
   type CopyProgress,
   type ImportDone,
   type OpenedShoot,
@@ -20,6 +21,7 @@ import { Sweep } from "./components/Sweep";
 import { CardImport } from "./components/CardImport";
 import { Compare, compareWindow } from "./components/Compare";
 import { CopyBar, CopyResult } from "./components/CopyStatus";
+import { Collections } from "./components/Collections";
 import { FilterBar } from "./components/FilterBar";
 import { Finish } from "./components/Finish";
 import { Grid, type PointerIntent } from "./components/Grid";
@@ -27,6 +29,7 @@ import { Inspector } from "./components/Inspector";
 import { Library } from "./components/Library";
 import { Loupe } from "./components/Loupe";
 import {
+  collectionOf,
   defaultFilters,
   distinct,
   flagCounts,
@@ -115,6 +118,8 @@ export function App() {
   const [selection, setSelection] = useState<Set<string>>(new Set());
   const [anchorId, setAnchorId] = useState<string | null>(null);
   const [filters, setFilters] = useState<Filters>(defaultFilters);
+  const [collections, setCollections] = useState<Collection[]>([]);
+  const [collectionsOpen, setCollectionsOpen] = useState(false);
   const [autoAdvance, setAutoAdvance] = useState(true);
   const [compare, setCompare] = useState<CompareState | null>(null);
   const [finishing, setFinishing] = useState(false);
@@ -176,7 +181,8 @@ export function App() {
 
   const photos = useMemo(() => current?.photos ?? [], [current]);
   const picks = useMemo(() => suggestions(photos), [photos]);
-  const items = useMemo(() => visibleItems(photos, filters, picks), [photos, filters, picks]);
+  const within = useMemo(() => collectionOf(collections, filters.collection), [collections, filters.collection]);
+  const items = useMemo(() => visibleItems(photos, filters, picks, within), [photos, filters, picks, within]);
   const counts = useMemo(() => flagCounts(photos), [photos]);
   const quality = useMemo(() => qualityCounts(photos), [photos]);
   const burstBest = useMemo(() => sharpestInBursts(photos), [photos]);
@@ -680,7 +686,9 @@ export function App() {
       label = t.compare.selected(ids.length);
     } else {
       const unstacked = { ...filters, stack: false };
-      ids = photos.filter((item) => item.burst === photo.burst && matches(item, unstacked, picks)).map((item) => item.id);
+      ids = photos
+        .filter((item) => item.burst === photo.burst && matches(item, unstacked, picks, within))
+        .map((item) => item.id);
       label = t.compare.burst(ids.length);
     }
     if (ids.length < 2) {
@@ -689,7 +697,7 @@ export function App() {
     }
     setCompare({ ids, focus: Math.max(0, ids.indexOf(photo.id)), label, returnTo: view });
     setZoomed(false);
-  }, [photo, selection, photos, filters, picks, flash, view]);
+  }, [photo, selection, photos, filters, picks, within, flash, view]);
 
   const closeCompare = useCallback(
     (openLoupe = false) => {
@@ -831,6 +839,28 @@ export function App() {
     return null;
   }, [progress, subjectProgress, current?.shoot.id]);
 
+  // The collections are worked out from what the detector has seen: when the
+  // shoot opens, every few hundred photos it gets through, at the end, and
+  // when photos come or go.
+  const collectionsFor = current?.shoot.id ?? null;
+  const photoCount = photos.length;
+  const looked = collectionsFor ? subjectProgress[collectionsFor] : undefined;
+  const lookedStep = looked ? (looked.done >= looked.total ? -1 : Math.floor(looked.done / 400)) : -1;
+  useEffect(() => {
+    if (!collectionsFor) {
+      setCollections([]);
+      return;
+    }
+    let stale = false;
+    api
+      .carCollections(collectionsFor)
+      .then((found) => !stale && setCollections(found))
+      .catch(() => !stale && setCollections([]));
+    return () => {
+      stale = true;
+    };
+  }, [collectionsFor, lookedStep, photoCount]);
+
   // A detector that could not start is said once; bursts fall back to sharpness.
   const subjectError = current ? subjectProgress[current.shoot.id]?.error : null;
   useEffect(() => {
@@ -952,6 +982,9 @@ export function App() {
             cameras={cameras}
             lenses={lenses}
             filtering={isFiltering(filters)}
+            collections={collections.length}
+            collectionsOpen={collectionsOpen}
+            onCollections={setCollectionsOpen}
             selected={selection.size}
             autoAdvance={autoAdvance}
             onChange={setFilters}
@@ -959,6 +992,15 @@ export function App() {
             onAutoAdvance={setAutoAdvance}
             onClearSelection={() => setSelection(new Set())}
           />
+          {collectionsOpen && (
+            <Collections
+              collections={collections}
+              within={within}
+              photoById={photoById}
+              isReady={isReady}
+              onChoose={(collection) => setFilters((value) => ({ ...value, collection }))}
+            />
+          )}
 
           <main className="stage">
             {photos.length === 0 ? (

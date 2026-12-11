@@ -113,6 +113,12 @@ export const t = {
     nothingTitle: "没有符合筛选的照片",
     nothingBody: "换个条件，或清除筛选。"
   },
+  collections: {
+    button: (count: number) => `合集 ${count}`,
+    title: "按车的外观自动归的组：同一支车队的车在一组。只是筛选，不改任何标记；点一组只看它，再点一次看全部。",
+    count: (count: number) => `这一组 ${count.toLocaleString()} 张`,
+    none: "还没有合集：检测模型看过这个拍摄的车之后，这里会按车的外观归好组。"
+  },
   selection: (count: number) => `已选 ${count.toLocaleString()} 张`,
   clearSelection: "取消选择",
   undone: (count: number) => `已撤销 ${count.toLocaleString()} 张的标记`,
@@ -290,7 +296,7 @@ export const t = {
       names.length ? `按${names.join("、")}${names.length > 1 ? "综合" : ""}排序` : "还没有能比的测量",
     looks: (focus: string, subject: string, sharpness: string) => `对焦点 ${focus} · 主体 ${subject} · 最清晰处 ${sharpness}`,
     sharpBy: {
-      judge: { blurred: "车是糊的（模型判断）", soft: "车偏软（模型判断）", sharp: "车清楚" },
+      judge: { blurred: "车是糊的（模型判断）", soft: "模型拿不准车清不清楚", sharp: "车清楚" },
       body: { blurred: "车身糊", soft: "车身偏软", sharp: "车身清楚" },
       focus: { blurred: "对焦处糊", soft: "对焦处偏软", sharp: "对焦处清楚" }
     },
@@ -332,7 +338,7 @@ export const t = {
       otherSubject: "拿不准：要淘汰的里面有另一个主体的好照片",
       disagree: "拿不准：三种检测对要留的照片看法不一致",
       allBlurred: "拿不准：整组都糊，建议全部淘汰，看一眼再定",
-      soft: "拿不准：要留的有一张偏软",
+      soft: "拿不准：要留的有一张偏软，或者模型分不清它清不清楚",
       touched: "这组里有手动定过的照片"
     },
     clear: "明确：要留的几张都是好照片"
@@ -393,6 +399,7 @@ export const t = {
       `${name} ${value}（${sharp}；低于 ${blurred} 算糊，${soft} 以上算清楚）`,
     lookName: { judge: "模型看车清不清楚", body: "车身边缘锐度", focus: "对焦处锐度" },
     sharpWord: { blurred: "糊", soft: "偏软", sharp: "清楚" },
+    judgeWord: { blurred: "糊", soft: "模型分不清", sharp: "清楚" },
     noFocus: "相机没有记下合焦的对焦点（不是佳能，或没对上焦）",
     whole: "整幅",
     sharpest: "本组连拍里最清晰的一张",
@@ -411,6 +418,7 @@ export const t = {
     pick: { best: "最佳", second: "次佳", drop: "淘汰" },
     blurredTag: "糊",
     softTag: "偏软",
+    doubtTag: "分不清",
     pickWhy: (
       pick: "best" | "second" | "drop",
       rank: number,

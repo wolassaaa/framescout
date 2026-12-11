@@ -43,6 +43,11 @@ pub struct Subject {
     /// the subject itself is sharp, wherever the camera's points fell.
     #[serde(default)]
     pub edge: Option<f64>,
+    /// What the subject looks like: CLIP's unit-length embedding of its box
+    /// (`Clip::judge_and_embed`). Kept in the library to group photos of the
+    /// same car; too large to send to the interface with every photo.
+    #[serde(skip)]
+    pub look: Option<Vec<f32>>,
 }
 
 impl Subject {
@@ -63,6 +68,7 @@ impl Subject {
             parts: card.parts.clone(),
             sharp: None,
             edge: None,
+            look: None,
         }
     }
 }
@@ -255,6 +261,8 @@ mod finding {
         pub clip: Option<Verdict>,
         /// `focus::edge_whole` of the subject's box at preview size.
         pub edge: Option<f64>,
+        /// CLIP's embedding of the subject's box, with the verdict.
+        pub embedding: Option<Vec<f32>>,
         pub detect_time: Duration,
         pub card: Scorecard,
     }
@@ -335,12 +343,18 @@ mod finding {
 
         // The subject's box again, on the larger decode of the photo.
         let mut verdict = None;
+        let mut embedding = None;
         let mut edge = None;
         let zoomed = subject.and_then(|at| {
             let scale = zoom.width() as f32 / width as f32;
             let part = crop(&zoom, found[at].area.map(|v| v * scale))?;
             // CLIP looks at the full-size crop, in windows of its own.
-            verdict = clip.and_then(|clip| clip.judge(&part).ok().flatten());
+            if let Some((judged, looks)) =
+                clip.and_then(|clip| clip.judge_and_embed(&part).ok().flatten())
+            {
+                verdict = Some(judged);
+                embedding = Some(looks);
+            }
             // The edge measure is tuned at preview size.
             let preview = DerivedKind::Preview.long_edge() as f32;
             let shrink = (preview / zoom.width().max(zoom.height()) as f32).min(1.0);
@@ -383,6 +397,7 @@ mod finding {
             zoomed,
             clip: verdict,
             edge,
+            embedding,
             detect_time,
             card,
         })
@@ -408,6 +423,7 @@ mod finding {
             .filter(|_| look.card.category == Category::Car)
             .map(|verdict| verdict.sharp);
         subject.edge = look.edge;
+        subject.look = look.embedding;
         Ok(subject)
     }
 }
@@ -499,6 +515,7 @@ mod tests {
                 points: 12.5,
                 lost: 12.5,
             }],
+            look: None,
             sharp: Some(0.5),
             edge: Some(3.5),
         };

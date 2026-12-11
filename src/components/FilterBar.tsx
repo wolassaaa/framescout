@@ -24,6 +24,10 @@ interface FilterBarProps {
   cameras: string[];
   lenses: string[];
   filtering: boolean;
+  /** How many collections the shoot has, and whether their row is open. */
+  collections: number;
+  collectionsOpen: boolean;
+  onCollections: (open: boolean) => void;
   selected: number;
   autoAdvance: boolean;
   onChange: (filters: Filters) => void;
@@ -152,6 +156,17 @@ export function FilterBar(props: FilterBarProps) {
             ))}
           </select>
         </>
+      )}
+
+      {props.collections > 0 && (
+        <button
+          className={`flag-tab collections-toggle${filters.collection ? " is-on" : ""}`}
+          aria-pressed={props.collectionsOpen}
+          title={t.collections.title}
+          onClick={() => props.onCollections(!props.collectionsOpen)}
+        >
+          {t.collections.button(props.collections)}
+        </button>
       )}
 
       {props.filtering && (

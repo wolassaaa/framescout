@@ -12,6 +12,7 @@ use rayon::prelude::*;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
+use crate::analyze::collect::{collections_at, Car, Collection, LIKENESS};
 use crate::analyze::{self, Frame, Score, Subject, MEASURE_VERSION, MOTORSPORT, SUBJECT_VERSION};
 use crate::bursts::assign_bursts;
 use crate::derive::{self, DerivedKind};
@@ -155,6 +156,11 @@ ALTER TABLE measures ADD COLUMN focus_edge REAL;
     r#"
 ALTER TABLE subjects ADD COLUMN sharp REAL;
 ALTER TABLE subjects ADD COLUMN edge REAL;
+"#,
+    // What the subject looks like, for grouping photos of the same car:
+    // CLIP's embedding of its box as little-endian f32s.
+    r#"
+ALTER TABLE subjects ADD COLUMN look BLOB;
 "#,
 ];
 
@@ -614,20 +620,67 @@ impl Library {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// What the car in each of the shoot's photos looks like
+    /// (`Subject::look`), by photo id: the photos whose subject is a car
+    /// and has been looked at with the CLIP judge.
+    pub fn car_looks(&self, shoot_id: &str) -> Result<HashMap<String, Vec<f32>>> {
+        let db = self.reader();
+        let mut statement = db.prepare(
+            "SELECT p.id, s.look
+             FROM photos p
+             JOIN subjects s ON s.photo_id = p.id AND s.derive_key = p.derive_key
+             WHERE p.shoot_id = ?1 AND p.recycled_batch IS NULL
+                AND s.category = 'car' AND s.look IS NOT NULL",
+        )?;
+        let rows = statement.query_map(params![shoot_id], |row| {
+            let bytes: Vec<u8> = row.get(1)?;
+            let look = bytes
+                .chunks_exact(4)
+                .map(|four| f32::from_le_bytes([four[0], four[1], four[2], four[3]]))
+                .collect();
+            Ok((row.get(0)?, look))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The shoot's cars grouped by what they look like
+    /// (`analyze::collect`), the largest group first.
+    pub fn car_collections(&self, shoot_id: &str) -> Result<Vec<Collection>> {
+        self.car_collections_at(shoot_id, LIKENESS)
+    }
+
+    /// [`Library::car_collections`] at another likeness, for trying one out.
+    pub fn car_collections_at(&self, shoot_id: &str, likeness: f32) -> Result<Vec<Collection>> {
+        let looks = self.car_looks(shoot_id)?;
+        let photos = self.photos(shoot_id)?;
+        let cars: Vec<Car> = photos
+            .iter()
+            .filter_map(|photo| {
+                Some(Car {
+                    photo: &photo.id,
+                    burst: photo.burst,
+                    look: looks.get(&photo.id)?,
+                    score: photo.subject.as_ref()?.score,
+                })
+            })
+            .collect();
+        Ok(collections_at(&cars, likeness))
+    }
+
     /// Keeps what `model` made of a photo, in place of any earlier result.
     pub fn store_subject(&self, job: &SubjectJob, model: &str, subject: &Subject) -> Result<()> {
         let category = serde_json::to_value(subject.category)?;
         let area = subject.area.map(|area| area.map(f64::from));
         self.db().execute(
             "INSERT INTO subjects (photo_id, derive_key, version, model, category, score,
-                                   box_x, box_y, box_w, box_h, parts, sharp, edge)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+                                   box_x, box_y, box_w, box_h, parts, sharp, edge, look)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
              ON CONFLICT(photo_id) DO UPDATE SET derive_key = excluded.derive_key,
                 version = excluded.version, model = excluded.model,
                 category = excluded.category, score = excluded.score,
                 box_x = excluded.box_x, box_y = excluded.box_y,
                 box_w = excluded.box_w, box_h = excluded.box_h, parts = excluded.parts,
-                sharp = excluded.sharp, edge = excluded.edge",
+                sharp = excluded.sharp, edge = excluded.edge, look = excluded.look",
             params![
                 job.photo_id,
                 job.derive_key,
@@ -642,6 +695,11 @@ impl Library {
                 serde_json::to_string(&subject.parts)?,
                 subject.sharp.map(f64::from),
                 subject.edge,
+                subject.look.as_ref().map(|look| {
+                    look.iter()
+                        .flat_map(|value| value.to_le_bytes())
+                        .collect::<Vec<u8>>()
+                }),
             ],
         )?;
         Ok(())
@@ -979,6 +1037,7 @@ fn photo_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<(Photo, String)> 
                 parts: serde_json::from_str(&parts).ok()?,
                 sharp: side(37).map(|sharp| sharp as f32),
                 edge: side(38),
+                look: None,
             })
         });
     Ok((
@@ -1613,6 +1672,7 @@ mod tests {
                 points: 15.0,
                 lost: 15.0,
             }],
+            look: Some(vec![0.6, 0.8]),
             sharp: Some(0.5),
             edge: Some(3.5),
         }
@@ -1641,9 +1701,19 @@ mod tests {
             .unwrap();
 
         // Stored: it comes back with the photo and is not asked for again.
+        // What the car looks like stays in the library: it is read on its own.
+        let shown = |score| {
+            Some(Subject {
+                look: None,
+                ..a_subject(score)
+            })
+        };
         let photos = library.photos(&shoot.id).unwrap();
-        assert_eq!(photos[0].subject, Some(a_subject(88)));
+        assert_eq!(photos[0].subject, shown(88));
         assert_eq!(photos[1].subject, None);
+        let looks = library.car_looks(&shoot.id).unwrap();
+        assert_eq!(looks.len(), 1);
+        assert_eq!(looks[&photos[0].id], [0.6, 0.8]);
         let waiting = library.subjects_pending(&shoot.id, "OWLv2").unwrap();
         assert_eq!(waiting.len(), 1);
         assert_eq!(waiting[0].photo_id, photos[1].id);
@@ -1655,10 +1725,7 @@ mod tests {
                 &a_subject(60),
             )
             .unwrap();
-        assert_eq!(
-            library.photos(&shoot.id).unwrap()[0].subject,
-            Some(a_subject(60))
-        );
+        assert_eq!(library.photos(&shoot.id).unwrap()[0].subject, shown(60));
         // Another model has not looked at it; the first one would look again.
         assert_eq!(
             library.subjects_pending(&shoot.id, "OWLv2").unwrap().len(),

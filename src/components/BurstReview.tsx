@@ -295,7 +295,12 @@ export function BurstReview({
                 <span className="review-score mono">
                   {valueShown(ranking.value.get(photo.id))}
                   {howSharp(photo) === "blurred" && <b className="review-blur"> {t.quality.blurredTag}</b>}
-                  {howSharp(photo) === "soft" && <b className="review-soft"> {t.quality.softTag}</b>}
+                  {howSharp(photo) === "soft" && (
+                    <b className="review-soft">
+                      {" "}
+                      {worstLook(photo)?.look === "judge" ? t.quality.doubtTag : t.quality.softTag}
+                    </b>
+                  )}
                 </span>
                 <span className="review-way">
                   {way === "keep" ? t.review.keep : t.review.reject}

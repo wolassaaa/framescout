@@ -25,6 +25,8 @@ export interface Filters {
   iso: IsoFilter;
   quality: QualityFilter;
   pick: PickFilter;
+  /** A photo of the collection to show (cars that look alike); null for every photo. */
+  collection: string | null;
   order: Order;
   /** Show one frame per burst. */
   stack: boolean;
@@ -40,6 +42,7 @@ export const defaultFilters: Filters = {
   iso: "all",
   quality: "all",
   pick: "all",
+  collection: null,
   order: "time",
   stack: false
 };
@@ -68,7 +71,14 @@ function matchesQuality(photo: Photo, quality: QualityFilter): boolean {
   return verdict === "reject";
 }
 
-export function matches(photo: Photo, filters: Filters, picks: Map<string, Suggestion> = new Map()): boolean {
+/** `within`: the photos of the collection `filters.collection` names, when there is one. */
+export function matches(
+  photo: Photo,
+  filters: Filters,
+  picks: Map<string, Suggestion> = new Map(),
+  within: ReadonlySet<string> | null = null
+): boolean {
+  if (within && !within.has(photo.id)) return false;
   if (filters.flag === "unflagged" && photo.flag !== 0) return false;
   if (filters.flag === "kept" && photo.flag !== 1) return false;
   if (filters.flag === "rejected" && photo.flag !== -1) return false;
@@ -85,6 +95,16 @@ export function matches(photo: Photo, filters: Filters, picks: Map<string, Sugge
   return true;
 }
 
+/** The photos of the collection `photoId` is in; null when it is in none (or `photoId` is null). */
+export function collectionOf(
+  collections: ReadonlyArray<{ photos: string[] }>,
+  photoId: string | null
+): ReadonlySet<string> | null {
+  if (!photoId) return null;
+  const found = collections.find((collection) => collection.photos.includes(photoId));
+  return found ? new Set(found.photos) : null;
+}
+
 export const isFiltering = (filters: Filters) =>
   filters.flag !== "all" ||
   filters.minRating > 0 ||
@@ -94,7 +114,8 @@ export const isFiltering = (filters: Filters) =>
   filters.shutter !== "all" ||
   filters.iso !== "all" ||
   filters.quality !== "all" ||
-  filters.pick !== "all";
+  filters.pick !== "all" ||
+  filters.collection !== null;
 
 /** A photo as shown: its frame number in the shoot and, when stacked, how many frames it stands for. */
 export interface VisibleItem {
@@ -138,9 +159,12 @@ function sortBySharpness(items: VisibleItem[], order: Order): VisibleItem[] {
 export function visibleItems(
   photos: Photo[],
   filters: Filters,
-  picks: Map<string, Suggestion> = suggestions(photos)
+  picks: Map<string, Suggestion> = suggestions(photos),
+  within: ReadonlySet<string> | null = null
 ): VisibleItem[] {
-  const shown = photos.map((photo, frame) => ({ photo, frame })).filter(({ photo }) => matches(photo, filters, picks));
+  const shown = photos
+    .map((photo, frame) => ({ photo, frame }))
+    .filter(({ photo }) => matches(photo, filters, picks, within));
   if (!filters.stack) return sortBySharpness(shown.map((item) => ({ ...item, stack: 0 })), filters.order);
   const items: VisibleItem[] = [];
   let group: Array<{ photo: Photo; frame: number }> = [];

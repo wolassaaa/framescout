@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Photo } from "../api";
 import { assignBursts, captureSeconds } from "./bursts";
-import { defaultFilters, flagCounts, matches, shutterBucket, visibleItems } from "./filters";
+import { collectionOf, defaultFilters, flagCounts, isFiltering, matches, shutterBucket, visibleItems } from "./filters";
 import { emptyHistory, HISTORY_LIMIT, marksOf, planChanges, record, redo, undo, withMarks, type MarkEdit } from "./marks";
 
 const photo = (id: string, patch: Partial<Photo> = {}): Photo => ({
@@ -119,6 +119,23 @@ describe("filters", () => {
     expect(matches(kept, { ...defaultFilters, flag: "unflagged" })).toBe(false);
     expect(matches(kept, { ...defaultFilters, camera: "R6" })).toBe(false);
     expect(flagCounts([kept, photo("b"), photo("c", { flag: -1 })])).toEqual({ all: 3, unflagged: 1, kept: 1, rejected: 1 });
+  });
+
+  it("shows one collection's photos, and every photo when the collection is gone", () => {
+    const photos = ["a", "b", "c", "d"].map((id) => photo(id));
+    const collections = [
+      { cover: "a", photos: ["a", "c"] },
+      { cover: "b", photos: ["b"] }
+    ];
+    // Any photo of a collection names it.
+    const filters = { ...defaultFilters, collection: "c" };
+    const within = collectionOf(collections, filters.collection);
+    expect(visibleItems(photos, filters, new Map(), within).map((item) => item.photo.id)).toEqual(["a", "c"]);
+    expect(isFiltering(filters)).toBe(true);
+    // A photo in no collection (the groups were worked out again): nothing is hidden.
+    expect(collectionOf(collections, "d")).toBe(null);
+    expect(collectionOf(collections, null)).toBe(null);
+    expect(visibleItems(photos, { ...defaultFilters, collection: "d" }, new Map(), null)).toHaveLength(4);
   });
 
   it("stacks bursts behind their best frame", () => {

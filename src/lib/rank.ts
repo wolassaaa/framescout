@@ -49,14 +49,17 @@ export type Sharp = "blurred" | "soft" | "sharp";
 
 /**
  * The CLIP judge's chance that a car is sharp (`Subject.sharp`): under
- * `blurred` the car is blurred, under `soft` doubtful. On 120 cars of 3.15
- * looked at side by side (2026-12-12): of the 40 under 0.36 all but three
- * were smeared, out of focus or behind a fence the camera had focused on
- * (the three: one small car, two usable behind a fence); 0.36 to 0.42 were
- * mixed; of the 40 above 0.51 all were sharp but two slightly smeared ones,
- * which the edge measure over the car reads under its lines.
+ * `blurred` the car is blurred; under `soft` the judge cannot tell, and
+ * the frame is not preferred to one it is sure of.
+ *
+ * Looked at on 3.15 (2026-12-12), cars the edge measure over the box
+ * calls sharp, so the judge alone decides: 72 frames under 0.36, not used
+ * to set the line, were all smeared, out of focus or behind a fence the
+ * camera had focused on, but for three usable ones. Of 48 between 0.36
+ * and 0.50 about half were blurred (most behind a focused fence) and half
+ * sharp: no line parts them. Of 24 above 0.50 all were sharp.
  */
-export const JUDGE_LINES = { blurred: 0.36, soft: 0.42 } as const;
+export const JUDGE_LINES = { blurred: 0.36, soft: 0.5 } as const;
 
 /**
  * The looks at whether a frame is sharp, each catching what another misses:
@@ -170,8 +173,10 @@ export interface Ranking {
   weak: Set<string>;
   /** Frames whose AF box misses the detector's box: see `focusOffSubject`. */
   off: Set<string>;
-  /** Frames blurred where the camera focused: ranked below every other. */
+  /** Blurred frames (`howSharp`): ranked below every other. */
   blurred: Set<string>;
+  /** Frames that are soft, or that the judge cannot tell: ranked below the sharp ones. */
+  soft: Set<string>;
 }
 
 export function rankBurst(burst: Photo[]): Ranking {
@@ -181,7 +186,14 @@ export function rankBurst(burst: Photo[]): Ranking {
   const bestFocus = best((photo) => photo.score?.focus);
   const bestSharpness = best((photo) => photo.score?.sharpness);
   const total = measures.reduce((sum, measure) => sum + WEIGHTS[measure], 0);
-  const ranking: Ranking = { measures, value: new Map(), weak: new Set(), off: new Set(), blurred: new Set() };
+  const ranking: Ranking = {
+    measures,
+    value: new Map(),
+    weak: new Set(),
+    off: new Set(),
+    blurred: new Set(),
+    soft: new Set()
+  };
   for (const photo of burst) {
     if (!measures.length || unmeasured(photo)) {
       ranking.value.set(photo.id, null);
@@ -190,7 +202,9 @@ export function rankBurst(burst: Photo[]): Ranking {
     const off = measures.includes("subject") && focusOffSubject(photo);
     if (off) ranking.off.add(photo.id);
     if (measures.includes("subject") && photo.subject!.score < WEAK_SUBJECT) ranking.weak.add(photo.id);
-    if (howSharp(photo) === "blurred") ranking.blurred.add(photo.id);
+    const sharp = howSharp(photo);
+    if (sharp === "blurred") ranking.blurred.add(photo.id);
+    if (sharp === "soft") ranking.soft.add(photo.id);
     const looks: Record<Measure, number> = {
       focus: shareOfBest(photo.score?.focus ?? 0, bestFocus),
       subject: (photo.subject?.score ?? 0) / 100,
@@ -202,13 +216,13 @@ export function rankBurst(burst: Photo[]): Ranking {
 }
 
 /**
- * What `ranked` sorts by: usable frames, then weak ones, then frames blurred
- * where the camera focused, each by their mean; -1 when unmeasured.
+ * What `ranked` sorts by: sharp usable frames, then soft or doubtful ones,
+ * then weak ones, then blurred ones, each by their mean; -1 when unmeasured.
  */
 export function rankKeys(ranking: Ranking): Map<string, number> {
   const keys = new Map<string, number>();
   for (const [id, value] of ranking.value) {
-    const tier = ranking.blurred.has(id) ? 0 : ranking.weak.has(id) ? 1 : 2;
+    const tier = ranking.blurred.has(id) ? 0 : ranking.weak.has(id) ? 1 : ranking.soft.has(id) ? 2 : 3;
     keys.set(id, value === null ? -1 : value + tier);
   }
   return keys;

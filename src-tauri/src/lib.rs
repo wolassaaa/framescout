@@ -687,6 +687,18 @@ async fn shoot_photos(
     Ok(opened)
 }
 
+/// The shoot's cars grouped by what they look like, the largest group
+/// first. Empty until the detector has looked at the photos with the CLIP
+/// judge.
+#[tauri::command]
+async fn car_collections(
+    state: State<'_, AppState>,
+    shoot_id: String,
+) -> CommandResult<Vec<framescout_core::analyze::collect::Collection>> {
+    let library = state.library.clone();
+    blocking(move || library.car_collections(&shoot_id)).await
+}
+
 /// How often the drives are looked at for a memory card.
 const CARD_POLL: Duration = Duration::from_secs(2);
 
@@ -1155,6 +1167,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             list_shoots,
+            car_collections,
             import_folder,
             open_shoot,
             ensure_preview,

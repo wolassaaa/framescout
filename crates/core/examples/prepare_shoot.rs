@@ -72,7 +72,8 @@ fn main() -> anyhow::Result<()> {
         .build()?;
 
     let started = Instant::now();
-    let library = Library::open(&data)?;
+    // As the app does: thumbnails and previews beside the photos.
+    let library = Library::open_beside_photos(&data, &data.join("cache"))?;
     let shoot = library.import_folder(&folder)?;
     let photos = library.photos(&shoot.id)?;
     println!("library: {}", data.display());

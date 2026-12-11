@@ -75,6 +75,23 @@ describe("blur where the camera focused", () => {
     expect(howSharp(face as Photo)).toBe("sharp");
   });
 
+  it("ranks a frame the judge cannot tell below one it is sure of", () => {
+    const car = (sharp: number, focus: number): Photo => {
+      const photo = frame(focus, 6);
+      return { ...photo, subject: { ...photo.subject!, sharp, edge: 6 } } as Photo;
+    };
+    // A fence the camera focused on reads the most texture; the judge is unsure of it.
+    const fenced = car(JUDGE_LINES.soft - 0.05, 2000);
+    const sure = car(JUDGE_LINES.soft + 0.1, 400);
+    const burst = [fenced, sure];
+    expect(opened(burst).order).toEqual([sure.id, fenced.id]);
+    const picks = suggestions(burst);
+    expect(picks.get(sure.id)!.pick).toBe("best");
+    expect(picks.get(fenced.id)!.by).toBe("judge");
+    // With no frame it is sure of, the doubtful one is still the best there is.
+    expect(opened([fenced, car(0.1, 400)]).order[0]).toBe(fenced.id);
+  });
+
   it("ranks a blurred frame last even when its texture scores highest", () => {
     // Lettering on a smeared car: the highest Laplacian variance, but blurred.
     const smeared = frame(2000, 1.0);

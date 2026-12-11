@@ -84,6 +84,13 @@ export interface SubjectEvent {
   subject: Subject;
 }
 
+/** Photos of cars that look alike: one team's car, without anyone naming it. */
+export interface Collection {
+  /** The photo that stands for the group. */
+  cover: string;
+  photos: string[];
+}
+
 /** How far the detector is through a shoot, or why it could not start. */
 export interface SubjectProgress {
   shootId: string;
@@ -358,6 +365,8 @@ interface Backend {
   cardImportRunning(): Promise<string | null>;
   /** The shoot's photos now, without restarting the cache job (used during a card import). */
   shootPhotos(shootId: string): Promise<OpenedShoot>;
+  /** The shoot's cars grouped by look, largest first; empty until the detector has looked at them. */
+  carCollections(shootId: string): Promise<Collection[]>;
   onCardInserted(handler: (card: Card) => void): Promise<UnlistenFn>;
   onCardRemoved(handler: (root: string) => void): Promise<UnlistenFn>;
   onImportProgress(handler: (event: ImportProgress) => void): Promise<UnlistenFn>;
@@ -399,6 +408,7 @@ const desktopBackend: Backend = {
   cancelCardImport: () => invoke<void>("cancel_card_import"),
   cardImportRunning: () => invoke<string | null>("card_import_running"),
   shootPhotos: (shootId) => invoke<OpenedShoot>("shoot_photos", { shootId }),
+  carCollections: (shootId) => invoke<Collection[]>("car_collections", { shootId }),
   onCardInserted: (handler) => listen<Card>("card-inserted", (event) => handler(event.payload)),
   onCardRemoved: (handler) => listen<string>("card-removed", (event) => handler(event.payload)),
   onImportProgress: (handler) => listen<ImportProgress>("import-progress", (event) => handler(event.payload)),
@@ -412,6 +422,8 @@ const noCards = async () => {
 interface DemoManifest {
   shoots: Shoot[];
   photos: Record<string, Photo[]>;
+  /** Present when the demo was exported from the app's own library. */
+  collections?: Record<string, Collection[]>;
 }
 
 const DEMO_MARKS_KEY = "framescout-demo-marks";
@@ -551,6 +563,7 @@ const demoBackend: Backend = {
   cancelCardImport: async () => {},
   cardImportRunning: async () => null,
   shootPhotos: (shootId) => demoBackend.openShoot(shootId),
+  carCollections: async (shootId) => (await demoManifest()).collections?.[shootId] ?? [],
   onSubject: async () => () => {},
   onSubjectProgress: async () => () => {},
   holdingFolder: async () => null,

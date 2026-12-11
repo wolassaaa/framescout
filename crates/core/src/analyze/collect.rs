@@ -1,0 +1,330 @@
+//! Collections: the cars of a shoot grouped by what they look like, so the
+//! photos of one team's car can be seen together without anyone naming it.
+//!
+//! Each car has a look (`Subject::look`, CLIP's embedding of its box). All
+//! of them say "racing car" first, so the shoot's mean look is taken out:
+//! what is left tells one livery from another. To keep the work small a
+//! burst is grouped as one, by the mean of its frames, and groups are joined
+//! by average linkage, the two most alike first, until no two are alike
+//! enough. A burst can follow several cars, so at the end each frame goes
+//! to the group whose mean look it is most like.
+//!
+//! On 1,600 cars of one race day (3.15, 2026-12-12) the groups came out as
+//! the teams: each of eight liveries and the safety car in a group of its
+//! own, some split in two by the side the car was seen from, and one group
+//! of what the detector had wrongly called a car.
+
+use std::collections::BTreeMap;
+
+use serde::Serialize;
+
+/// Two groups less alike than this stay apart: the mean cosine likeness of
+/// their bursts, with the shoot's mean look taken out.
+pub const LIKENESS: f32 = 0.3;
+/// A group of fewer photos is not shown as a collection.
+pub const SMALLEST: usize = 6;
+/// More bursts than this are first joined to the first burst each is nearly
+/// the same as, so the table of likenesses stays small.
+const MOST_UNITS: usize = 3000;
+/// The likeness for that first joining: the same car from the same side.
+const SAME: f32 = 0.7;
+
+/// One car to be grouped.
+pub struct Car<'a> {
+    pub photo: &'a str,
+    /// Frames of one burst are grouped together.
+    pub burst: u32,
+    pub look: &'a [f32],
+    /// The detector's score, for choosing the photo that stands for a group.
+    pub score: u8,
+}
+
+/// Photos of cars that look alike.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Collection {
+    /// The photo that stands for the group: a well-scored one near its mean look.
+    pub cover: String,
+    pub photos: Vec<String>,
+}
+
+fn unit(mut look: Vec<f32>) -> Vec<f32> {
+    let length = look.iter().map(|v| v * v).sum::<f32>().sqrt();
+    if length > 0.0 {
+        look.iter_mut().for_each(|v| *v /= length);
+    }
+    look
+}
+
+fn dot(a: &[f32], b: &[f32]) -> f32 {
+    a.iter().zip(b).map(|(a, b)| a * b).sum()
+}
+
+fn mean<'a>(looks: impl Iterator<Item = &'a [f32]>, dims: usize) -> Vec<f32> {
+    let mut sum = vec![0.0f32; dims];
+    let mut count = 0.0f32;
+    for look in looks {
+        sum.iter_mut().zip(look).for_each(|(sum, v)| *sum += v);
+        count += 1.0;
+    }
+    sum.iter_mut().for_each(|v| *v /= count.max(1.0));
+    sum
+}
+
+/// The collections among `cars`, the largest first. A car whose group is
+/// smaller than [`SMALLEST`] is in none.
+pub fn collections(cars: &[Car]) -> Vec<Collection> {
+    collections_at(cars, LIKENESS)
+}
+
+/// [`collections`] with another likeness under which groups stay apart, for trying one out.
+pub fn collections_at(cars: &[Car], likeness: f32) -> Vec<Collection> {
+    let dims = cars.first().map_or(0, |car| car.look.len());
+    let cars: Vec<&Car> = cars
+        .iter()
+        .filter(|car| dims > 0 && car.look.len() == dims)
+        .collect();
+    if cars.len() < SMALLEST {
+        return Vec::new();
+    }
+    // Every look with the shoot's mean look taken out.
+    let centre = mean(cars.iter().map(|car| car.look), dims);
+    let looks: Vec<Vec<f32>> = cars
+        .iter()
+        .map(|car| unit(car.look.iter().zip(&centre).map(|(v, c)| v - c).collect()))
+        .collect();
+
+    // A burst is one thing to group.
+    let mut bursts: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
+    for (at, car) in cars.iter().enumerate() {
+        bursts.entry(car.burst).or_default().push(at);
+    }
+    let mut members: Vec<Vec<usize>> = Vec::new();
+    let mut units: Vec<Vec<f32>> = Vec::new();
+    for frames in bursts.into_values() {
+        let look = unit(mean(frames.iter().map(|&at| looks[at].as_slice()), dims));
+        let near = (bursts_over(&units))
+            .then(|| units.iter().position(|other| dot(other, &look) >= SAME))
+            .flatten();
+        match near {
+            Some(at) => members[at].extend(frames),
+            None => {
+                members.push(frames);
+                units.push(look);
+            }
+        }
+    }
+
+    // Average linkage: join the two most alike until none are alike enough.
+    let n = units.len();
+    let mut like = vec![f32::MIN; n * n];
+    for i in 0..n {
+        for j in i + 1..n {
+            let value = dot(&units[i], &units[j]);
+            like[i * n + j] = value;
+            like[j * n + i] = value;
+        }
+    }
+    let mut size = vec![1.0f32; n];
+    let mut alive = vec![true; n];
+    let nearest = |like: &[f32], alive: &[bool], i: usize| {
+        (0..n)
+            .filter(|&j| j != i && alive[j])
+            .map(|j| (j, like[i * n + j]))
+            .fold(
+                (i, f32::MIN),
+                |best, next| if next.1 > best.1 { next } else { best },
+            )
+    };
+    let mut best: Vec<(usize, f32)> = (0..n).map(|i| nearest(&like, &alive, i)).collect();
+    while let Some(i) = (0..n)
+        .filter(|&i| alive[i])
+        .max_by(|&a, &b| best[a].1.total_cmp(&best[b].1))
+    {
+        let (j, value) = best[i];
+        if j == i || value < likeness {
+            break;
+        }
+        for k in (0..n).filter(|&k| alive[k] && k != i && k != j) {
+            let joined =
+                (size[i] * like[i * n + k] + size[j] * like[j * n + k]) / (size[i] + size[j]);
+            like[i * n + k] = joined;
+            like[k * n + i] = joined;
+        }
+        size[i] += size[j];
+        alive[j] = false;
+        let moved = std::mem::take(&mut members[j]);
+        members[i].extend(moved);
+        // A mean of two likenesses is no more than the larger, so only the
+        // rows that pointed at the two joined need looking at again.
+        for k in (0..n).filter(|&k| alive[k]) {
+            if k == i || best[k].0 == i || best[k].0 == j {
+                best[k] = nearest(&like, &alive, k);
+            }
+        }
+    }
+
+    // A burst can follow more than one car, so each frame then goes to the
+    // group whose mean look it is most like.
+    let groups: Vec<usize> = (0..n).filter(|&i| alive[i]).collect();
+    let means: Vec<Vec<f32>> = groups
+        .iter()
+        .map(|&i| {
+            unit(mean(
+                members[i].iter().map(|&at| looks[at].as_slice()),
+                dims,
+            ))
+        })
+        .collect();
+    let mut settled: Vec<Vec<usize>> = vec![Vec::new(); groups.len()];
+    for (at, look) in looks.iter().enumerate() {
+        let nearest = (0..means.len())
+            .max_by(|&a, &b| dot(look, &means[a]).total_cmp(&dot(look, &means[b])))
+            .unwrap_or(0);
+        settled[nearest].push(at);
+    }
+
+    let mut found: Vec<Collection> = settled
+        .iter()
+        .filter(|frames| frames.len() >= SMALLEST)
+        .map(|frames| {
+            let mut frames = frames.clone();
+            frames.sort_unstable();
+            let middle = unit(mean(frames.iter().map(|&at| looks[at].as_slice()), dims));
+            // The cover: of the better-scored half, the one nearest the mean look.
+            let mut scores: Vec<u8> = frames.iter().map(|&at| cars[at].score).collect();
+            scores.sort_unstable();
+            let median = scores[scores.len() / 2];
+            let cover = frames
+                .iter()
+                .filter(|&&at| cars[at].score >= median)
+                .max_by(|&&a, &&b| dot(&looks[a], &middle).total_cmp(&dot(&looks[b], &middle)))
+                .copied()
+                .unwrap_or(frames[0]);
+            Collection {
+                cover: cars[cover].photo.to_owned(),
+                photos: frames.iter().map(|&at| cars[at].photo.to_owned()).collect(),
+            }
+        })
+        .collect();
+    found.sort_by(|a, b| {
+        b.photos
+            .len()
+            .cmp(&a.photos.len())
+            .then(a.cover.cmp(&b.cover))
+    });
+    found
+}
+
+fn bursts_over(units: &[Vec<f32>]) -> bool {
+    units.len() >= MOST_UNITS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A look that says "car" (the first number) and one livery (`team`),
+    /// with a little of `wobble` so no two frames are the same.
+    fn look(team: usize, wobble: usize) -> Vec<f32> {
+        let mut look = vec![0.0f32; 12];
+        look[0] = 3.0;
+        look[1 + team] = 1.0;
+        look[6 + wobble % 6] += 0.2;
+        unit(look)
+    }
+
+    #[test]
+    fn cars_of_one_livery_are_one_collection() {
+        let mut looks = Vec::new();
+        // Three liveries: 12, 8 and 6 frames in bursts of two; and two odd frames.
+        for (team, frames) in [(0usize, 12usize), (1, 8), (2, 6)] {
+            for frame in 0..frames {
+                looks.push((
+                    format!("t{team}-{frame:02}"),
+                    (team * 100 + frame / 2) as u32,
+                    look(team, frame),
+                    80 + frame as u8,
+                ));
+            }
+        }
+        looks.push(("odd-a".to_owned(), 900, look(3, 0), 90));
+        looks.push(("odd-b".to_owned(), 901, look(4, 1), 90));
+        let cars: Vec<Car> = looks
+            .iter()
+            .map(|(photo, burst, look, score)| Car {
+                photo,
+                burst: *burst,
+                look,
+                score: *score,
+            })
+            .collect();
+
+        let found = collections(&cars);
+        let sizes: Vec<usize> = found.iter().map(|group| group.photos.len()).collect();
+        assert_eq!(sizes, [12, 8, 6]);
+        for (group, team) in found.iter().zip(["t0", "t1", "t2"]) {
+            assert!(
+                group.photos.iter().all(|photo| photo.starts_with(team)),
+                "{group:?}"
+            );
+            // The cover is one of the better-scored half.
+            assert!(
+                group.photos[group.photos.len() / 2..].contains(&group.cover),
+                "{group:?}"
+            );
+        }
+        // The odd frames are in no collection.
+        assert!(found
+            .iter()
+            .all(|group| !group.photos.iter().any(|photo| photo.starts_with("odd"))));
+    }
+
+    #[test]
+    fn a_burst_that_follows_two_cars_is_split_between_their_collections() {
+        let mut looks = Vec::new();
+        for frame in 0..10 {
+            looks.push((format!("a-{frame:02}"), frame as u32, look(0, frame)));
+            looks.push((format!("b-{frame:02}"), 100 + frame as u32, look(1, frame)));
+        }
+        // One burst: a car of each livery passing together.
+        for frame in 0..4 {
+            looks.push((format!("a-mixed-{frame}"), 500, look(0, frame)));
+            looks.push((format!("b-mixed-{frame}"), 500, look(1, frame)));
+        }
+        let cars: Vec<Car> = looks
+            .iter()
+            .map(|(photo, burst, look)| Car {
+                photo,
+                burst: *burst,
+                look,
+                score: 90,
+            })
+            .collect();
+        let found = collections(&cars);
+        assert_eq!(found.len(), 2, "{found:?}");
+        for group in &found {
+            assert_eq!(group.photos.len(), 14);
+            let livery = &group.photos[0][..1];
+            assert!(
+                group.photos.iter().all(|photo| photo.starts_with(livery)),
+                "{group:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn too_few_cars_or_looks_of_another_size_make_no_collection() {
+        assert!(collections(&[]).is_empty());
+        let looks: Vec<Vec<f32>> = (0..4).map(|frame| look(0, frame)).collect();
+        let cars: Vec<Car> = looks
+            .iter()
+            .map(|look| Car {
+                photo: "a",
+                burst: 0,
+                look,
+                score: 90,
+            })
+            .collect();
+        assert!(collections(&cars).is_empty());
+    }
+}

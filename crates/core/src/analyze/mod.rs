@@ -9,6 +9,7 @@
 
 #[cfg(feature = "detector")]
 pub mod clip;
+pub mod collect;
 #[cfg(feature = "detector")]
 pub mod detect;
 pub mod exposure;

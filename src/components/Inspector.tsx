@@ -119,7 +119,7 @@ export function Inspector({ photo, best, subjectModel, flips, onResetFlips, onCl
                   {t.quality.look(
                     t.quality.lookName[look.look],
                     shown(look.value),
-                    t.quality.sharpWord[look.sharp],
+                    (look.look === "judge" ? t.quality.judgeWord : t.quality.sharpWord)[look.sharp],
                     shown(look.lines.blurred),
                     shown(look.lines.soft)
                   )}

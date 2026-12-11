@@ -13,6 +13,10 @@ fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let clip = Clip::load(Path::new(&args[0]))?;
     eprintln!("CLIP on {}", clip.device);
+    let mut embeddings = match args.get(2) {
+        Some(path) => Some(std::fs::File::create(path)?),
+        None => None,
+    };
     for line in std::fs::read_to_string(&args[1])?.lines() {
         let fields: Vec<&str> = line.split_whitespace().collect();
         if fields.len() < 5 {
@@ -30,15 +34,24 @@ fn main() -> anyhow::Result<()> {
         );
         let part = image::imageops::crop_imm(&zoom, left, top, wide, high).to_image();
         let started = std::time::Instant::now();
-        match clip.judge(&part)? {
-            Some(verdict) => println!(
-                "{} sharp {:.3} mean {:.3} windows {} ms {}",
-                fields[0],
-                verdict.sharp,
-                verdict.mean,
-                verdict.windows,
-                started.elapsed().as_millis()
-            ),
+        match clip.judge_and_embed(&part)? {
+            Some((verdict, embedding)) => {
+                println!(
+                    "{} sharp {:.3} mean {:.3} windows {} ms {}",
+                    fields[0],
+                    verdict.sharp,
+                    verdict.mean,
+                    verdict.windows,
+                    started.elapsed().as_millis()
+                );
+                // With a third argument, the embeddings go to that file.
+                if let Some(out) = embeddings.as_mut() {
+                    use std::io::Write;
+                    let numbers: Vec<String> =
+                        embedding.iter().map(|v| format!("{v:.5}")).collect();
+                    writeln!(out, "{} {}", fields[0], numbers.join(" "))?;
+                }
+            }
             None => println!("{} -", fields[0]),
         }
     }

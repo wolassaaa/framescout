@@ -134,6 +134,14 @@ impl Clip {
     /// Judges a close look at the subject (pixels of a large decode, before
     /// any shrinking). `None` when it is under 32 pixels on a side.
     pub fn judge(&self, close: &RgbImage) -> Result<Option<Verdict>> {
+        Ok(self.judge_and_embed(close)?.map(|(verdict, _)| verdict))
+    }
+
+    /// `judge`, and with it what the subject looks like as a whole: CLIP's
+    /// unit-length embedding of the close look shrunk to fit one window
+    /// (padded to a square), for grouping photos of the same car. It rides
+    /// along in the judge's batch, so it costs one more window.
+    pub fn judge_and_embed(&self, close: &RgbImage) -> Result<Option<(Verdict, Vec<f32>)>> {
         let (width, height) = close.dimensions();
         if width < 32 || height < 32 {
             return Ok(None);
@@ -159,20 +167,35 @@ impl Clip {
         }
 
         let plane = (SIDE * SIDE) as usize;
-        let mut pixels = vec![0.0f32; corners.len() * 3 * plane];
-        for (n, (left, top)) in corners.iter().enumerate() {
-            let window = image::imageops::crop_imm(close, *left, *top, side, side).to_image();
-            let window = image::imageops::resize(&window, SIDE, SIDE, FilterType::CatmullRom);
+        // The windows, then the whole look. Zero is CLIP's mean colour, so
+        // the padding around the whole look says nothing.
+        let mut pixels = vec![0.0f32; (corners.len() + 1) * 3 * plane];
+        let mut fill = |n: usize, image: &RgbImage, left: u32, top: u32| {
             let base = n * 3 * plane;
-            for (x, y, pixel) in window.enumerate_pixels() {
-                let index = (y * SIDE + x) as usize;
+            for (x, y, pixel) in image.enumerate_pixels() {
+                let index = ((y + top) * SIDE + x + left) as usize;
                 for channel in 0..3 {
                     pixels[base + channel * plane + index] =
                         (f32::from(pixel[channel]) / 255.0 - MEAN[channel]) / STD[channel];
                 }
             }
+        };
+        for (n, (left, top)) in corners.iter().enumerate() {
+            let window = image::imageops::crop_imm(close, *left, *top, side, side).to_image();
+            let window = image::imageops::resize(&window, SIDE, SIDE, FilterType::CatmullRom);
+            fill(n, &window, 0, 0);
         }
-        let count = corners.len();
+        let long = width.max(height) as f32;
+        let fit =
+            |length: u32| ((length as f32 * SIDE as f32 / long).round() as u32).clamp(1, SIDE);
+        let whole = image::imageops::resize(close, fit(width), fit(height), FilterType::Triangle);
+        fill(
+            corners.len(),
+            &whole,
+            (SIDE - whole.width()) / 2,
+            (SIDE - whole.height()) / 2,
+        );
+        let count = corners.len() + 1;
         let input = Tensor::from_array(([count, 3, SIDE as usize, SIDE as usize], pixels))?;
         let mut vision = self
             .vision
@@ -184,9 +207,11 @@ impl Clip {
         if values.len() != count * dims {
             return Err(anyhow!("unexpected CLIP image output shape {shape:?}"));
         }
-        let images: Vec<Vec<f32>> = values.chunks(dims).map(|c| unit(c.to_vec())).collect();
+        let mut images: Vec<Vec<f32>> = values.chunks(dims).map(|c| unit(c.to_vec())).collect();
         drop(outputs);
         drop(vision);
+        let embedding = images.pop().unwrap_or_default();
+        let count = images.len();
 
         let dot = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(x, y)| x * y).sum::<f32>();
         let per_window: Vec<f32> = images
@@ -203,10 +228,13 @@ impl Clip {
                 sum / self.captions.len() as f32
             })
             .collect();
-        Ok(Some(Verdict {
-            sharp: per_window.iter().copied().fold(0.0, f32::max),
-            mean: per_window.iter().sum::<f32>() / count as f32,
-            windows: count,
-        }))
+        Ok(Some((
+            Verdict {
+                sharp: per_window.iter().copied().fold(0.0, f32::max),
+                mean: per_window.iter().sum::<f32>() / count as f32,
+                windows: count,
+            },
+            embedding,
+        )))
     }
 }
