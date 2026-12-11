@@ -1,6 +1,6 @@
 import type { Photo } from "../api";
 import { formatAperture, formatBytes, formatCaptured, formatFocal, formatShutter, rawExtension } from "../lib/format";
-import { sharpAtFocus } from "../lib/rank";
+import { edgeLines, sharpAtFocus } from "../lib/rank";
 import { shareOfBest, type BurstBest } from "../lib/sharpness";
 import { TARGET_MS, type FlipSummary } from "../lib/timing";
 import { t } from "../strings";
@@ -113,7 +113,13 @@ export function Inspector({ photo, best, subjectModel, flips, onResetFlips, onCl
             </p>
             {typeof score.focusEdge === "number" && (
               <p className={sharpAtFocus(photo) === "sharp" ? "faint" : "quality-verdict is-review"}>
-                {t.quality.edge(score.focusEdge.toFixed(1), t.review.sharp[sharpAtFocus(photo)!])}
+                {t.quality.edge(
+                  score.focusEdge.toFixed(1),
+                  t.review.sharp[sharpAtFocus(photo)!],
+                  t.quality.edgeSubject[photo.subject?.category === "car" ? "car" : "other"],
+                  edgeLines(photo).blurred,
+                  edgeLines(photo).soft
+                )}
               </p>
             )}
             {best && (

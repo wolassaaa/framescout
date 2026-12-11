@@ -22,25 +22,37 @@ export const WEIGHTS: Record<Measure, number> = { focus: 0.5, subject: 0.3, shar
 export const WEAK_SUBJECT = 60;
 
 /**
- * Where the camera focused, `focusEdge` under this is blurred and under
- * `SOFT` soft. `focus` only compares a burst's frames (a Laplacian variance
- * mostly counts texture), so a burst all of it blurred still had a best
- * frame; this says whether that frame is any good. Set on 64 frames of 3.14
- * looked at side by side at preview size (2026-12-11): under 1.6 every one
- * was smeared or out of focus; from 1.6 to 2.4 smeared cars sat with sharp
- * faces and plain liveries (little edge to judge); above, nearly all were
- * sharp, but a fence in front of the car reads as the fence.
+ * Where the camera focused, `focusEdge` under `blurred` is blurred and
+ * under `soft` soft. `focus` only compares a burst's frames (a Laplacian
+ * variance mostly counts texture), so a burst all of it blurred still had a
+ * best frame; this says whether that frame is any good.
+ *
+ * A car has hard edges everywhere (wheels, wings, lettering), so it reads
+ * higher than a face at the same sharpness, and its lines sit higher. Set
+ * on frames of 3.14 looked at side by side at preview size (2026-12-11;
+ * 64, then 356 more): under 1.6 every frame was smeared, out of focus or
+ * aimed at nothing; cars from 1.6 to 2.2 were nearly all smeared and from
+ * 2.2 to 3.2 some still were, while faces from 2.2 were sharp. A fence in
+ * front of the car reads as the fence, so those frames read sharp.
  */
-export const BLURRED = 1.6;
-export const SOFT = 2.4;
+export const EDGE_LINES = {
+  car: { blurred: 2.2, soft: 3.2 },
+  other: { blurred: 1.6, soft: 2.2 }
+} as const;
+
+/** The lines for a frame: a car's when the detector found one, else the lower ones. */
+export function edgeLines(photo: Pick<Photo, "subject">): { blurred: number; soft: number } {
+  return photo.subject?.category === "car" ? EDGE_LINES.car : EDGE_LINES.other;
+}
 
 export type Sharp = "blurred" | "soft" | "sharp";
 
 /** How sharp the frame is where the camera focused; null when unknown. */
-export function sharpAtFocus(photo: Pick<Photo, "score">): Sharp | null {
+export function sharpAtFocus(photo: Pick<Photo, "score" | "subject">): Sharp | null {
   const edge = photo.score?.focusEdge;
   if (typeof edge !== "number") return null;
-  return edge < BLURRED ? "blurred" : edge < SOFT ? "soft" : "sharp";
+  const lines = edgeLines(photo);
+  return edge < lines.blurred ? "blurred" : edge < lines.soft ? "soft" : "sharp";
 }
 
 /** Sharpness at or under an eighth of the burst's best counts 0 (log scale between). */

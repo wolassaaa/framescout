@@ -53,7 +53,7 @@ pub struct Frame {
     /// of the frame (left, top, width, height).
     pub focus_box: Option<[f32; 4]>,
     /// Whether it is sharp there, whatever the texture (`focus::edge`, at
-    /// preview size): under about 1.6 blurred or smeared, from about 2.4 sharp.
+    /// preview size), read against lines per subject in the interface.
     pub focus_edge: Option<f64>,
 }
 

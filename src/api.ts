@@ -105,8 +105,8 @@ export interface Score {
   focusBox?: [number, number, number, number] | null;
   /**
    * Whether it is sharp at those points whatever the texture: edge strength
-   * in the weakest direction over the local contrast, at preview size. Under
-   * about 1.6 blurred or smeared, from about 2.4 sharp. Null without AF points.
+   * in the weakest direction over the local contrast, at preview size; read
+   * against `rank.EDGE_LINES` (a car's lines sit higher). Null without AF points.
    */
   focusEdge?: number | null;
   verdict: Verdict;

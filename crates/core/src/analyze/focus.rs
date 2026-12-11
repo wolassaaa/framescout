@@ -67,7 +67,9 @@ const EDGE_FLAT: f64 = 60.0;
 /// 1.6 here was smeared or out of focus, nearly every frame from 2.4 up was
 /// sharp, and between were soft ones, sharp faces and plain liveries (little
 /// edge to judge). A fence in front of the car scores the fence: those
-/// frames read sharp. The interface draws its lines there (`rank.ts`).
+/// frames read sharp. A car, hard edges everywhere, reads higher than a
+/// face at the same sharpness: the interface draws its lines per subject
+/// (`rank.ts`), a car's higher (2.2 and 3.2, after 356 more frames).
 pub fn edge(image: &RgbImage, areas: &[Area]) -> Option<f64> {
     let [left, top, width, height] = bounds(areas)?;
     let (image_width, image_height) = (image.width() as f32, image.height() as f32);

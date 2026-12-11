@@ -381,7 +381,9 @@ export const t = {
     pending: "还在测量。缩略图生成时一起算，不用等。",
     sharpness: "最清晰处",
     focus: "对焦点",
-    edge: (value: string, sharp: string) => `对焦处锐度 ${value}（${sharp}；低于 1.6 算糊，2.4 以上算清楚）`,
+    edge: (value: string, sharp: string, subject: string, blurred: number, soft: number) =>
+      `对焦处锐度 ${value}（${sharp}；${subject}低于 ${blurred} 算糊，${soft} 以上算清楚）`,
+    edgeSubject: { car: "车", other: "人和其他" },
     noFocus: "相机没有记下合焦的对焦点（不是佳能，或没对上焦）",
     whole: "整幅",
     sharpest: "本组连拍里最清晰的一张",
