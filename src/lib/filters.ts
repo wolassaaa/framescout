@@ -162,6 +162,8 @@ export interface VisibleItem {
   photo: Photo;
   frame: number;
   stack: number;
+  /** A frame of the burst the person laid open: it has a cell of its own, whatever the stacking and the filters hide. */
+  open: boolean;
 }
 
 /**
@@ -200,23 +202,42 @@ function sortBySharpness(items: VisibleItem[], order: Order): VisibleItem[] {
   });
 }
 
+/**
+ * The cells of the grid. `opened` is the burst the person laid open: every
+ * frame of it is shown in its place, one cell each, though bursts are
+ * stacked and though a filter would hide some of them.
+ */
 export function visibleItems(
   photos: Photo[],
   filters: Filters,
   picks: Map<string, Suggestion> = suggestions(photos),
-  within: ReadonlySet<string> | null = null
+  within: ReadonlySet<string> | null = null,
+  opened: number | null = null
 ): VisibleItem[] {
-  const shown = passing(photos, filters, picks, within);
-  if (!filters.stack) return sortBySharpness(shown.map((item) => ({ ...item, stack: 0 })), filters.order);
+  let shown = passing(photos, filters, picks, within);
+  if (opened !== null) {
+    const passed = new Set(shown.map(({ photo }) => photo.id));
+    shown = photos
+      .map((photo, frame) => ({ photo, frame }))
+      .filter(({ photo }) => photo.burst === opened || passed.has(photo.id));
+  }
+  const open = (photo: Photo) => photo.burst === opened;
+  if (!filters.stack)
+    return sortBySharpness(shown.map((item) => ({ ...item, stack: 0, open: open(item.photo) })), filters.order);
   const items: VisibleItem[] = [];
   let group: Array<{ photo: Photo; frame: number }> = [];
   const flush = () => {
     if (!group.length) return;
     const cover = stackCover(group, picks);
-    items.push({ ...cover, stack: group.length });
+    items.push({ ...cover, stack: group.length, open: false });
     group = [];
   };
   for (const item of shown) {
+    if (open(item.photo)) {
+      flush();
+      items.push({ ...item, stack: 0, open: true });
+      continue;
+    }
     if (group.length && group[0].photo.burst !== item.photo.burst) flush();
     group.push(item);
   }

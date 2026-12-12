@@ -1,8 +1,10 @@
 import { useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { fileUrl, type Photo } from "../api";
 import { formatAperture, formatClock, formatShutter, frameNumber } from "../lib/format";
+import type { Suggestion } from "../lib/suggest";
 import { t } from "../strings";
 import { markClasses, MarkSummary, Strike, Tick } from "./MarkGlyphs";
+import { Readings } from "./Readings";
 
 export const COMPARE_SLOTS = 4;
 
@@ -15,14 +17,16 @@ function aspect(photo: Photo) {
 
 const GAP = 18;
 const CAPTION = 34;
+/** The line of readings under the caption, when it shows. */
+const READINGS = 22;
 
 /** Columns that make each frame largest in a box of this size. */
-export function bestColumns(count: number, width: number, height: number, ratio = 1.5) {
+export function bestColumns(count: number, width: number, height: number, ratio = 1.5, caption = CAPTION) {
   let best = { columns: count, area: 0 };
   for (let columns = 1; columns <= count; columns += 1) {
     const rows = Math.ceil(count / columns);
     const cellWidth = (width - GAP * (columns - 1)) / columns;
-    const cellHeight = (height - GAP * (rows - 1)) / rows - CAPTION;
+    const cellHeight = (height - GAP * (rows - 1)) / rows - caption;
     const imageWidth = Math.max(0, Math.min(cellWidth, cellHeight * ratio));
     const area = imageWidth * (imageWidth / ratio);
     if (area > best.area + 1) best = { columns, area };
@@ -43,13 +47,17 @@ interface CompareProps {
   focus: number;
   label: string;
   previews: Map<string, string>;
+  /** The scorer's tag for each frame. */
+  picks: Map<string, Suggestion>;
+  /** Show what the scorer read on each frame under it (toggled with D). */
+  readings: boolean;
   isReady: (photoId: string) => boolean;
   onFocus: (index: number) => void;
   onOpen: (index: number) => void;
 }
 
 /** Up to four frames side by side; arrows move the pencil, P/X decide. */
-export function Compare({ photos, frames, focus, label, previews, isReady, onFocus, onOpen }: CompareProps) {
+export function Compare({ photos, frames, focus, label, previews, picks, readings, isReady, onFocus, onOpen }: CompareProps) {
   const { start, shown } = compareWindow(focus, photos.length);
   const visible = photos.slice(start, start + shown);
   const row = useRef<HTMLDivElement>(null);
@@ -64,7 +72,8 @@ export function Compare({ photos, frames, focus, label, previews, isReady, onFoc
     return () => observer.disconnect();
   }, []);
   const ratio = visible.length ? visible.reduce((sum, photo) => sum + aspect(photo), 0) / visible.length : 1.5;
-  const columns = bestColumns(shown, box.width, box.height, ratio);
+  const caption = CAPTION + (readings ? READINGS : 0);
+  const columns = bestColumns(shown, box.width, box.height, ratio, caption);
 
   return (
     <div className="compare">
@@ -89,10 +98,13 @@ export function Compare({ photos, frames, focus, label, previews, isReady, onFoc
       <div
         className="compare-row"
         ref={row}
-        style={{
-          gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`,
-          gridTemplateRows: `repeat(${Math.ceil(shown / columns)}, minmax(0, 1fr))`
-        }}
+        style={
+          {
+            gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`,
+            gridTemplateRows: `repeat(${Math.ceil(shown / columns)}, minmax(0, 1fr))`,
+            "--caption": `${caption}px`
+          } as CSSProperties
+        }
       >
         {visible.map((photo, offset) => {
           const index = start + offset;
@@ -120,6 +132,11 @@ export function Compare({ photos, frames, focus, label, previews, isReady, onFoc
                   </span>
                   <MarkSummary photo={photo} />
                 </figcaption>
+                {readings && (
+                  <div className="compare-readings">
+                    <Readings photo={photo} picks={picks} />
+                  </div>
+                )}
               </div>
             </figure>
           );

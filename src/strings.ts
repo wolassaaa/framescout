@@ -77,8 +77,10 @@ export const t = {
     stars: "星级",
     colors: "色标",
     compare: "比较",
-    stack: "叠放连拍",
+    stack: "展开 / 收起这组连拍",
+    stackAll: "全部叠放 / 摊开",
     strip: "连拍条",
+    readings: "评分明细",
     undo: "撤销",
     finish: "收尾",
     export: "导出一份"
@@ -360,9 +362,20 @@ export const t = {
     title: (size: number, at: number) => `这组连拍 ${size} 张 · 第 ${at} 张`,
     size: (size: number) => `这组连拍 ${size} 张`,
     tally: (tag: string, count: number) => `${tag} ${count}`,
-    hint: "点一帧并排比较 · T 收起",
+    hint: "点一帧看它，双击看大图 · T 隐藏这一条",
+    open: "展开这组",
+    close: "收起这组",
+    toggleTitle: "把这组连拍的每一张都摆进宫格（S）。再按一次收起。",
     alone: "这张不在连拍里，前后没有同组的照片。",
-    behind: (fileName: string) => `${fileName}（叠在封面后面，或被筛选隐藏；点一下并排比较）`
+    behind: (fileName: string) => `${fileName}（叠在封面后面，或被筛选隐藏；点一下展开这组并看它）`,
+    collapse: (count: number) => `这组连拍 ${count} 张已展开，点一下收起（S）`,
+    expand: (count: number) => `${count} 张连拍，点一下展开（S）`
+  },
+  readings: {
+    value: (value: number) => `综合 ${value}`,
+    rank: (rank: number, size: number) => `第 ${rank}/${size}`,
+    subject: (category: string, score: number) => `${category} ${score} 分`,
+    pending: "还没有评分"
   },
   review: {
     title: "按组筛",

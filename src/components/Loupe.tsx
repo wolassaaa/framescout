@@ -2,10 +2,12 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { fileUrl } from "../api";
 import { formatAperture, formatClock, formatFocal, formatShutter, frameNumber, rawExtension } from "../lib/format";
 import type { VisibleItem } from "../lib/filters";
+import type { Suggestion } from "../lib/suggest";
 import { flipMark } from "../lib/timing";
 import { t } from "../strings";
 import { markClasses, MarkSummary, Strike } from "./MarkGlyphs";
 import { Picture } from "./Picture";
+import { Readings } from "./Readings";
 
 interface LoupeProps {
   items: VisibleItem[];
@@ -15,6 +17,10 @@ interface LoupeProps {
   zoomed: boolean;
   /** Draw the subject's box over the frame (toggled with O). */
   showSubject: boolean;
+  /** The scorer's tag for each frame. */
+  picks: Map<string, Suggestion>;
+  /** Show what the scorer read on the frame over its lower corner (toggled with D). */
+  showReadings: boolean;
   isReady: (photoId: string) => boolean;
   onSelect: (index: number) => void;
   onToggleZoom: () => void;
@@ -23,7 +29,19 @@ interface LoupeProps {
 const STRIP_RADIUS = 14;
 
 /** One frame, edge to edge, with viewfinder-style readouts over the corners. */
-export function Loupe({ items, total, cursor, previewPath, zoomed, showSubject, isReady, onSelect, onToggleZoom }: LoupeProps) {
+export function Loupe({
+  items,
+  total,
+  cursor,
+  previewPath,
+  zoomed,
+  showSubject,
+  picks,
+  showReadings,
+  isReady,
+  onSelect,
+  onToggleZoom
+}: LoupeProps) {
   const item = items[cursor];
   const stage = useRef<HTMLDivElement>(null);
   const strip = useRef<HTMLDivElement>(null);
@@ -128,6 +146,11 @@ export function Loupe({ items, total, cursor, previewPath, zoomed, showSubject, 
             {(photo.flag !== 0 || photo.rating > 0 || photo.color) && (
               <div className={`vf-corner vf-top-right ${markClasses(photo)}`}>
                 <MarkSummary photo={photo} />
+              </div>
+            )}
+            {showReadings && (
+              <div className="vf-corner vf-readings">
+                <Readings photo={photo} picks={picks} />
               </div>
             )}
             <div className="vf-corner vf-bottom-left mono">

@@ -610,6 +610,41 @@ input:focus-visible {
   left: 24px;
 }
 
+.vf-readings {
+  bottom: 48px;
+  left: 24px;
+}
+
+/* What the scorer read on a frame, on one line. */
+.readings {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.readings .quality-badge {
+  position: static;
+}
+
+.readings-value {
+  color: var(--paper);
+  font-weight: 500;
+}
+
+.readings-sharp.is-sharp {
+  color: var(--safe);
+}
+
+.readings-sharp.is-soft {
+  color: var(--caution);
+}
+
+.readings-sharp.is-blurred {
+  color: var(--label-red);
+}
+
 .vf-bottom-right {
   bottom: 14px;
   right: 24px;
@@ -681,7 +716,7 @@ input:focus-visible {
 
 .burst-strip-head {
   flex: none;
-  width: 190px;
+  width: 260px;
   display: flex;
   flex-direction: column;
   justify-content: center;
@@ -694,6 +729,13 @@ input:focus-visible {
   color: var(--paper);
   font-size: 12px;
   font-weight: 500;
+}
+
+.burst-strip-actions {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  overflow: hidden;
 }
 
 .burst-tally {
@@ -1456,11 +1498,44 @@ kbd {
   left: 6px;
   top: 6px;
   padding: 1px 7px;
+  border: 0;
   border-radius: 999px;
   background: rgb(13 12 11 / 0.78);
   color: var(--paper);
   font-size: 10px;
-  pointer-events: none;
+  cursor: pointer;
+}
+
+.stack-count:hover {
+  background: var(--pencil);
+  color: var(--carbon-0);
+}
+
+.stack-count:hover::before {
+  color: inherit;
+}
+
+/* The first frame of a burst laid open: its count closes it again. */
+.stack-count.is-open {
+  background: var(--pencil);
+  color: var(--carbon-0);
+}
+
+.stack-count.is-open::before {
+  content: "▾ ";
+  color: inherit;
+}
+
+/* A burst laid open in place: one rule runs over its frames, cell to cell. */
+.frame.is-open::before {
+  content: "";
+  position: absolute;
+  left: -7px;
+  right: -7px;
+  top: -7px;
+  height: 2px;
+  background: var(--pencil);
+  opacity: 0.7;
 }
 
 .stack-count::before {
@@ -1985,7 +2060,13 @@ kbd {
 
 /* Photo plus edge print, sized to the photo so marks and caption sit on it. */
 .compare-print {
-  width: min(100cqw, (100cqh - 34px) * var(--ar));
+  width: min(100cqw, (100cqh - var(--caption, 34px)) * var(--ar));
+}
+
+.compare-readings {
+  height: 22px;
+  padding: 0 2px;
+  overflow: hidden;
 }
 
 .compare-photo {

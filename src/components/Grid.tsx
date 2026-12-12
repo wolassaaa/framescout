@@ -23,6 +23,8 @@ interface GridProps {
   picks: Map<string, Suggestion>;
   onSelect: (index: number, intent: PointerIntent) => void;
   onOpen: (index: number) => void;
+  /** Lay the burst of this cell open in place, or close it again. */
+  onStack: (index: number) => void;
   onLayout: (columns: number, pageRows: number) => void;
 }
 
@@ -65,7 +67,8 @@ export function QualityBadge({ photo, picks }: { photo: Photo; picks: Map<string
 }
 
 /** A contact sheet: 3:2 frames with an edge-print caption under each one. */
-export function Grid({ items, cursor, selection, cellSize, isReady, picks, onSelect, onOpen, onLayout }: GridProps) {
+export function Grid({ items, cursor, selection, cellSize, isReady, picks, onSelect, onOpen, onStack, onLayout }: GridProps) {
+  const opened = items.reduce((count, item) => count + (item.open ? 1 : 0), 0);
   const scroller = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState({ width: 0, height: 0 });
   const [scrollTop, setScrollTop] = useState(0);
@@ -111,6 +114,7 @@ export function Grid({ items, cursor, selection, cellSize, isReady, picks, onSel
         index === cursor && "is-cursor",
         selection.has(photo.id) && "is-selected",
         item.stack > 1 && "is-stack",
+        item.open && "is-open",
         markClasses(photo)
       ]
         .filter(Boolean)
@@ -143,10 +147,18 @@ export function Grid({ items, cursor, selection, cellSize, isReady, picks, onSel
             )}
             {photo.flag === -1 && <Strike />}
             {photo.flag === 1 && <Tick />}
-            {item.stack > 1 && (
-              <span className="stack-count mono" title={t.stackOf(item.stack)}>
-                {item.stack}
-              </span>
+            {(item.stack > 1 || (item.open && !items[index - 1]?.open)) && (
+              // The pile's count opens the burst in place; on the first frame of an opened burst it closes it.
+              <button
+                className={item.open ? "stack-count mono is-open" : "stack-count mono"}
+                title={item.open ? t.strip.collapse(opened) : t.strip.expand(item.stack)}
+                tabIndex={-1}
+                onMouseDown={(event) => event.stopPropagation()}
+                onDoubleClick={(event) => event.stopPropagation()}
+                onClick={() => onStack(index)}
+              >
+                {item.open ? opened : item.stack}
+              </button>
             )}
             <QualityBadge photo={photo} picks={picks} />
           </div>

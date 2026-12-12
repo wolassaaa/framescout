@@ -156,6 +156,10 @@ export function App() {
   const [showKeys, setShowKeys] = useState(true);
   /** The row under the grid and the loupe that lays out the burst of the frame under the cursor. */
   const [showStrip, setShowStrip] = useState(true);
+  /** The line of what the scorer read on a frame, under each frame in compare and over the loupe. */
+  const [showReadings, setShowReadings] = useState(true);
+  /** The burst laid open in place: each of its frames has a cell, whatever the stacking and the filters hide. */
+  const [openBurst, setOpenBurst] = useState<number | null>(null);
   const [cellSize, setCellSize] = useState(240);
   const [importing, setImporting] = useState(false);
   const [dragging, setDragging] = useState(false);
@@ -191,7 +195,10 @@ export function App() {
   const photos = useMemo(() => current?.photos ?? [], [current]);
   const picks = useMemo(() => suggestions(photos), [photos]);
   const within = useMemo(() => collectionOf(collections, filters.collection), [collections, filters.collection]);
-  const items = useMemo(() => visibleItems(photos, filters, picks, within), [photos, filters, picks, within]);
+  const items = useMemo(
+    () => visibleItems(photos, filters, picks, within, openBurst),
+    [photos, filters, picks, within, openBurst]
+  );
   const counts = useMemo(() => flagCounts(photos), [photos]);
   const quality = useMemo(() => qualityCounts(photos), [photos]);
   const burstBest = useMemo(() => sharpestInBursts(photos), [photos]);
@@ -243,6 +250,7 @@ export function App() {
       setSelection(new Set());
       setAnchorId(null);
       setFilters(openingFilters);
+      setOpenBurst(null);
       setCompare(null);
       setReview(null);
       setFinishing(false);
@@ -709,6 +717,24 @@ export function App() {
     setZoomed(false);
   }, [photo, selection, photos, filters, picks, within, flash, view]);
 
+  /** Lays the burst of `target` open in place with the cursor on it, or closes it when it is the open one. */
+  const toggleBurst = useCallback(
+    (target: Photo | undefined) => {
+      if (!target) return;
+      if (openBurst === target.burst) {
+        setOpenBurst(null);
+        return;
+      }
+      if (!photos.some((item) => item.burst === target.burst && item.id !== target.id)) {
+        flash(t.strip.alone);
+        return;
+      }
+      setOpenBurst(target.burst);
+      setCursorId(target.id);
+    },
+    [openBurst, photos, flash]
+  );
+
   const closeCompare = useCallback(
     (openLoupe = false) => {
       if (!compare) return;
@@ -774,7 +800,12 @@ export function App() {
           else openCompare();
           break;
         case "s":
-          setFilters((value) => ({ ...value, stack: !value.stack }));
+          // S opens the burst under the cursor in place; Shift+S stacks or unstacks every burst.
+          if (event.shiftKey) setFilters((value) => ({ ...value, stack: !value.stack }));
+          else if (!compare) toggleBurst(photo);
+          break;
+        case "d":
+          setShowReadings((value) => !value);
           break;
         case "g":
           setCompare(null);
@@ -819,6 +850,7 @@ export function App() {
           if (compare) closeCompare();
           else if (zoomed) setZoomed(false);
           else if (view === "loupe") setView("grid");
+          else if (openBurst !== null) setOpenBurst(null);
           else if (selection.size) setSelection(new Set());
           else if (showInfo) setShowInfo(false);
           else backToLibrary();
@@ -1079,6 +1111,8 @@ export function App() {
                 focus={compare.focus}
                 label={compare.label}
                 previews={previews}
+                picks={picks}
+                readings={showReadings}
                 isReady={isReady}
                 onFocus={(focus) => setCompare((value) => value && { ...value, focus })}
                 onOpen={(focus) => {
@@ -1105,6 +1139,7 @@ export function App() {
                   setCursor(index);
                   setView("loupe");
                 }}
+                onStack={(index) => toggleBurst(items[index]?.photo)}
                 onLayout={onLayout}
               />
             ) : (
@@ -1115,6 +1150,8 @@ export function App() {
                 previewPath={photo ? previews.get(photo.id) : undefined}
                 zoomed={zoomed}
                 showSubject={showSubject}
+                picks={picks}
+                showReadings={showReadings}
                 isReady={isReady}
                 onSelect={setCursor}
                 onToggleZoom={() => setZoomed((value) => !value)}
@@ -1143,16 +1180,13 @@ export function App() {
               current={photo?.id ?? null}
               picks={picks}
               isReady={isReady}
-              onPick={(frame) => {
-                // A frame with a cell of its own takes the cursor; one behind a cover or a filter
-                // is shown beside the rest of its burst.
-                if (frame.shown) {
-                  setCursorId(frame.photo.id);
-                  return;
-                }
-                const ids = strip.map((entry) => entry.photo.id);
-                setCompare({ ids, focus: ids.indexOf(frame.photo.id), label: t.compare.burst(ids.length), returnTo: view });
-                setZoomed(false);
+              open={photo?.burst === openBurst}
+              onToggle={() => toggleBurst(photo)}
+              onPick={(frame, large) => {
+                // A frame behind a cover or a filter has no cell: its burst is laid open so that it has one.
+                if (!frame.shown) setOpenBurst(frame.photo.burst);
+                setCursorId(frame.photo.id);
+                if (large) setView("loupe");
               }}
             />
           )}
@@ -1168,6 +1202,7 @@ export function App() {
               <Key caps={["Ctrl", "E"]} label={t.keys.export} />
               <Key caps={["C"]} label={t.keys.compare} />
               <Key caps={["S"]} label={t.keys.stack} />
+              <Key caps={["Shift", "S"]} label={t.keys.stackAll} />
               <Key caps={["T"]} label={t.keys.strip} />
               <Key caps={["B"]} label={t.keys.review} />
               <Key caps={["F"]} label={t.keys.finish} />
@@ -1177,6 +1212,7 @@ export function App() {
               <Key caps={["E"]} label={t.keys.loupe} />
               <Key caps={["Z"]} label={t.keys.zoom} />
               <Key caps={["O"]} label={t.keys.subject} />
+              <Key caps={["D"]} label={t.keys.readings} />
               <Key caps={["I"]} label={t.keys.info} />
               <Key caps={["Esc"]} label={t.keys.back} />
               <Key caps={["?"]} label={t.keys.help} />

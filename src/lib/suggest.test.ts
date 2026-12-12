@@ -192,6 +192,24 @@ describe("suggestions", () => {
     expect(burstStrip(frames, lone, loose)).toEqual([]);
   });
 
+  it("lays one burst open in place, whatever the stacking and the filters hide", () => {
+    const frames = [...burst([90, 80, 70], 40), ...burst([85, 60, 50], 41), ...burst([75], 42)];
+    const picks = suggestions(frames);
+    const ids = (from: number, to: number) => frames.slice(from, to).map((frame) => frame.id);
+    // Stacked: the opened burst has a cell for each frame, the others stay one cell each.
+    const stacked = visibleItems(frames, openingFilters, picks, null, 41);
+    expect(stacked.map((item) => item.photo.id)).toEqual([frames[0].id, ...ids(3, 6), frames[6].id]);
+    expect(stacked.map((item) => item.open)).toEqual([false, true, true, true, false]);
+    expect(stacked.map((item) => item.stack)).toEqual([3, 0, 0, 0, 1]);
+    // Only the best frames shown: the opened burst is whole all the same, in its place.
+    const best = visibleItems(frames, { ...defaultFilters, pick: "best" }, picks, null, 41);
+    expect(best.map((item) => item.photo.id)).toEqual([frames[0].id, ...ids(3, 6), frames[6].id]);
+    // What "select all" takes is still only what the filter lets through.
+    expect(framesShown(frames, { ...defaultFilters, pick: "best" }, picks)).toEqual([frames[0].id, frames[3].id, frames[6].id]);
+    // No burst opened: nothing is marked open.
+    expect(visibleItems(frames, openingFilters, picks).some((item) => item.open)).toBe(false);
+  });
+
   it("compares a frame with its whole burst when the filter leaves it alone", () => {
     const frames = [...burst([90, 80, 70], 0), ...burst([85, 60], 1)];
     const picks = suggestions(frames);

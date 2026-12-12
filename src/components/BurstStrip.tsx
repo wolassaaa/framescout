@@ -14,8 +14,12 @@ interface BurstStripProps {
   current: string | null;
   picks: Map<string, Suggestion>;
   isReady: (photoId: string) => boolean;
-  /** A frame of the strip was clicked. */
-  onPick: (frame: StripFrame) => void;
+  /** Whether this burst is laid open in the grid. */
+  open: boolean;
+  /** Lay the burst open in the grid, or close it. */
+  onToggle: () => void;
+  /** A frame of the strip was clicked; `large` when it was clicked twice, to see it on its own. */
+  onPick: (frame: StripFrame, large: boolean) => void;
 }
 
 const TAGS: Pick[] = ["best", "second", "spare", "drop"];
@@ -25,7 +29,7 @@ const TAGS: Pick[] = ["best", "second", "spare", "drop"];
  * ones before it and after it, each with its tag and marks, whatever the
  * filters and the stacking hide. Frames the grid has no cell for are dimmed.
  */
-export function BurstStrip({ frames, current, picks, isReady, onPick }: BurstStripProps) {
+export function BurstStrip({ frames, current, picks, isReady, open, onToggle, onPick }: BurstStripProps) {
   const row = useRef<HTMLDivElement>(null);
   useEffect(() => {
     // Centres the cursor's frame by moving the row alone: `scrollIntoView` would move the page with it.
@@ -57,7 +61,12 @@ export function BurstStrip({ frames, current, picks, isReady, onPick }: BurstStr
             </span>
           ))}
         </span>
-        <span className="faint">{t.strip.hint}</span>
+        <span className="burst-strip-actions">
+          <button className="text-button" onClick={onToggle} title={t.strip.toggleTitle} tabIndex={-1}>
+            {open ? t.strip.close : t.strip.open}
+          </button>
+          <span className="faint">{t.strip.hint}</span>
+        </span>
       </div>
       <div className="burst-strip-frames" ref={row}>
         {frames.map((frame) => {
@@ -74,7 +83,8 @@ export function BurstStrip({ frames, current, picks, isReady, onPick }: BurstStr
             <button
               key={photo.id}
               className={classes}
-              onClick={() => onPick(frame)}
+              onClick={() => onPick(frame, false)}
+              onDoubleClick={() => onPick(frame, true)}
               title={frame.shown ? photo.fileName : t.strip.behind(photo.fileName)}
               tabIndex={-1}
             >
