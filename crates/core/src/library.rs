@@ -12,7 +12,7 @@ use rayon::prelude::*;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
-use crate::analyze::collect::{collections_at, Car, Collection, LIKENESS};
+use crate::analyze::collect::{collections_at, named, Car, Collection, LIKENESS};
 use crate::analyze::scorecard::Category;
 use crate::analyze::subject::RACING_LINE;
 use crate::analyze::{self, Frame, Score, Subject, MEASURE_VERSION, MOTORSPORT, SUBJECT_VERSION};
@@ -169,7 +169,22 @@ ALTER TABLE subjects ADD COLUMN look BLOB;
     r#"
 ALTER TABLE subjects ADD COLUMN racing REAL;
 "#,
+    // The names the person gives the collections of a shoot's cars
+    // (`analyze::collect::named`): the group `photo_id` is in is called
+    // `name`. Kept by photo, so a name stays with its cars when the
+    // grouping is worked out again.
+    r#"
+CREATE TABLE collection_names (
+    shoot_id TEXT NOT NULL,
+    photo_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    PRIMARY KEY (shoot_id, photo_id)
+);
+"#,
 ];
+
+/// The longest name a collection can have, in characters.
+const NAME_LENGTH: usize = 40;
 
 /// Colour labels, matching Lightroom's names so they can be written to XMP.
 pub const COLORS: &[&str] = &["red", "yellow", "green", "blue", "purple"];
@@ -604,6 +619,28 @@ impl Library {
         Ok(photos)
     }
 
+    /// Where the files of `photo_ids` are, in that order. Photos the library
+    /// does not have, or that a finishing run has moved away, are left out.
+    pub fn export_sources(&self, photo_ids: &[String]) -> Result<Vec<crate::export::Source>> {
+        let db = self.reader();
+        let mut statement = db.prepare(
+            "SELECT jpeg_path, raw_path FROM photos WHERE id = ?1 AND recycled_batch IS NULL",
+        )?;
+        let mut sources = Vec::with_capacity(photo_ids.len());
+        for id in photo_ids {
+            let found = statement
+                .query_row(params![id], |row| {
+                    Ok(crate::export::Source {
+                        jpeg: PathBuf::from(row.get::<_, String>(0)?),
+                        raw: row.get::<_, Option<String>>(1)?.map(PathBuf::from),
+                    })
+                })
+                .optional()?;
+            sources.extend(found);
+        }
+        Ok(sources)
+    }
+
     /// The shoot's photos that `model` has not looked at in their current
     /// version, in the order they are shown.
     pub fn subjects_pending(&self, shoot_id: &str, model: &str) -> Result<Vec<SubjectJob>> {
@@ -671,7 +708,72 @@ impl Library {
                 })
             })
             .collect();
-        Ok(collections_at(&cars, likeness))
+        let names: HashMap<String, String> = {
+            let db = self.reader();
+            let mut statement =
+                db.prepare("SELECT photo_id, name FROM collection_names WHERE shoot_id = ?1")?;
+            let rows =
+                statement.query_map(params![shoot_id], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        Ok(named(collections_at(&cars, likeness), &names))
+    }
+
+    /// Calls the collection `photo_id` is in `name` (trimmed; an empty name
+    /// takes the name away, and what was joined under it comes apart). A
+    /// collection given the name of another becomes one with it. Returns
+    /// the shoot's collections as they are then. `no-collection` when the
+    /// photo is in none.
+    pub fn name_collection(
+        &self,
+        shoot_id: &str,
+        photo_id: &str,
+        name: &str,
+    ) -> Result<Vec<Collection>> {
+        let name: String = name.trim().chars().take(NAME_LENGTH).collect();
+        let collections = self.car_collections(shoot_id)?;
+        let Some(collection) = collections
+            .iter()
+            .find(|collection| collection.photos.iter().any(|photo| photo == photo_id))
+        else {
+            return Err(anyhow!("no-collection"));
+        };
+        {
+            let mut db = self.db();
+            let tx = db.transaction()?;
+            let named: Vec<String> = {
+                let mut statement =
+                    tx.prepare("SELECT photo_id FROM collection_names WHERE shoot_id = ?1")?;
+                let rows = statement.query_map(params![shoot_id], |row| row.get::<_, String>(0))?;
+                rows.collect::<rusqlite::Result<Vec<String>>>()?
+                    .into_iter()
+                    .filter(|photo| collection.photos.contains(photo))
+                    .collect()
+            };
+            // Every part of a joined collection keeps the name by its own photo.
+            for photo in &named {
+                if name.is_empty() {
+                    tx.execute(
+                        "DELETE FROM collection_names WHERE shoot_id = ?1 AND photo_id = ?2",
+                        params![shoot_id, photo],
+                    )?;
+                } else {
+                    tx.execute(
+                        "UPDATE collection_names SET name = ?3 WHERE shoot_id = ?1 AND photo_id = ?2",
+                        params![shoot_id, photo, name],
+                    )?;
+                }
+            }
+            if !name.is_empty() {
+                tx.execute(
+                    "INSERT INTO collection_names (shoot_id, photo_id, name) VALUES (?1, ?2, ?3)
+                     ON CONFLICT (shoot_id, photo_id) DO UPDATE SET name = excluded.name",
+                    params![shoot_id, photo_id, name],
+                )?;
+            }
+            tx.commit()?;
+        }
+        self.car_collections(shoot_id)
     }
 
     /// Keeps what `model` made of a photo, in place of any earlier result.
@@ -1730,6 +1832,58 @@ mod tests {
             edge: Some(3.5),
             racing: None,
         }
+    }
+
+    #[test]
+    fn a_collection_keeps_the_name_it_is_given() {
+        let photos_dir = tempfile::tempdir().unwrap();
+        let data_dir = tempfile::tempdir().unwrap();
+        // Two liveries, seven frames of each, and a photo with no car in it.
+        for index in 0..14 {
+            jpeg(&photos_dir.path().join(format!("car{index:02}.jpg")));
+        }
+        jpeg(&photos_dir.path().join("view.jpg"));
+        let (shoot, first) = {
+            let library = Library::open(data_dir.path()).unwrap();
+            let shoot = library.import_folder(photos_dir.path()).unwrap();
+            let waiting = library.subjects_pending(&shoot.id, "OWLv2").unwrap();
+            for (index, job) in waiting.iter().take(14).enumerate() {
+                let mut look = vec![3.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+                look[1 + index / 7] = 1.0;
+                look[3 + index % 3] = 0.2;
+                let car = Subject {
+                    look: Some(look),
+                    ..a_subject(90)
+                };
+                library.store_subject(job, "OWLv2", &car).unwrap();
+            }
+            let found = library.car_collections(&shoot.id).unwrap();
+            assert!(!found.is_empty());
+            assert!(found.iter().all(|collection| collection.name.is_none()));
+            let first = found[0].photos[0].clone();
+
+            let named = library
+                .name_collection(&shoot.id, &first, "  Mercedes  ")
+                .unwrap();
+            assert_eq!(named[0].name.as_deref(), Some("Mercedes"));
+            // Named again by another of its photos: one name, not two.
+            let other = found[0].photos[5].clone();
+            let renamed = library.name_collection(&shoot.id, &other, "AMG").unwrap();
+            assert_eq!(renamed[0].name.as_deref(), Some("AMG"));
+            // A photo that is in no collection has nothing to name.
+            let view = library.photos(&shoot.id).unwrap()[14].id.clone();
+            let refused = library.name_collection(&shoot.id, &view, "x").unwrap_err();
+            assert_eq!(refused.to_string(), "no-collection");
+            (shoot, first)
+        };
+
+        // The name is in the library, not in memory.
+        let library = Library::open(data_dir.path()).unwrap();
+        let found = library.car_collections(&shoot.id).unwrap();
+        assert_eq!(found[0].name.as_deref(), Some("AMG"));
+        // An empty name takes it away.
+        let cleared = library.name_collection(&shoot.id, &first, " ").unwrap();
+        assert_eq!(cleared[0].name, None);
     }
 
     #[test]

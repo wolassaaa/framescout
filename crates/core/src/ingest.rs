@@ -588,8 +588,9 @@ fn io_reason(error: io::Error) -> String {
 }
 
 /// Copies under a temporary name, reads the copy back, and gives it its
-/// name only when its hash matches the bytes read from the card.
-fn copy_verified(from: &Path, to: &Path) -> std::result::Result<blake3::Hash, String> {
+/// name only when its hash matches the bytes read from the source (the
+/// card, or a photo being exported). Never replaces a file at `to`.
+pub(crate) fn copy_verified(from: &Path, to: &Path) -> std::result::Result<blake3::Hash, String> {
     let part = part_path(to);
     let result = (|| {
         let mut source = File::open(from).map_err(io_reason)?;
@@ -634,7 +635,7 @@ fn copy_verified(from: &Path, to: &Path) -> std::result::Result<blake3::Hash, St
     result
 }
 
-fn hash_file(path: &Path) -> io::Result<blake3::Hash> {
+pub(crate) fn hash_file(path: &Path) -> io::Result<blake3::Hash> {
     let mut file = File::open(path)?;
     let mut hasher = blake3::Hasher::new();
     let mut buffer = vec![0; CHUNK];

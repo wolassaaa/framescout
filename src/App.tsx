@@ -22,6 +22,7 @@ import { CardImport } from "./components/CardImport";
 import { Compare, compareWindow } from "./components/Compare";
 import { CopyBar, CopyResult } from "./components/CopyStatus";
 import { Collections } from "./components/Collections";
+import { Export } from "./components/Export";
 import { FilterBar } from "./components/FilterBar";
 import { Finish } from "./components/Finish";
 import { Grid, type PointerIntent } from "./components/Grid";
@@ -41,6 +42,7 @@ import {
   visibleItems,
   type Filters
 } from "./lib/filters";
+import { exportScopes } from "./lib/export";
 import { formatSpan } from "./lib/format";
 import { mergeArrivals } from "./lib/ingest";
 import {
@@ -125,6 +127,7 @@ export function App() {
   const [autoAdvance, setAutoAdvance] = useState(true);
   const [compare, setCompare] = useState<CompareState | null>(null);
   const [finishing, setFinishing] = useState(false);
+  const [exporting, setExporting] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const history = useRef(emptyHistory());
   // Flip timing lives outside React state: measuring must not cause a render.
@@ -237,6 +240,7 @@ export function App() {
       setCompare(null);
       setReview(null);
       setFinishing(false);
+      setExporting(false);
       history.current = emptyHistory();
       setView("grid");
       setZoomed(false);
@@ -289,6 +293,7 @@ export function App() {
     setCompare(null);
     setReview(null);
     setFinishing(false);
+    setExporting(false);
     setShowInfo(false);
     refreshShoots();
   }, [refreshShoots]);
@@ -710,8 +715,8 @@ export function App() {
 
   const onKey = (event: KeyboardEvent) => {
     if (event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement || event.altKey) return;
-    // The finishing page, the card import and the burst review have their own keys; nothing behind them reacts.
-    if (finishing || cardOffer || (review && current && current.photos.length > 0)) return;
+    // The finishing page, the export, the card import and the burst review have their own keys; nothing behind them reacts.
+    if (finishing || exporting || cardOffer || (review && current && current.photos.length > 0)) return;
     if (!current) {
       if (!event.ctrlKey && !event.metaKey && event.key.toLowerCase() === "o") void chooseFolder();
       return;
@@ -722,6 +727,7 @@ export function App() {
       if (key === "z" && !event.shiftKey) step("undo");
       else if ((key === "z" && event.shiftKey) || key === "y") step("redo");
       else if (key === "a" && !compare) setSelection(new Set(framesShown(photos, filters, picks, within)));
+      else if (key === "e" && photos.length) setExporting(true);
       else return;
       event.preventDefault();
       return;
@@ -860,6 +866,19 @@ export function App() {
     };
   }, [collectionsFor, lookedStep, photoCount]);
 
+  /** Names the collection `photoId` is in; collections given one name come back as one. */
+  const nameCollection = useCallback(
+    async (photoId: string, name: string) => {
+      if (!collectionsFor) return;
+      try {
+        setCollections(await api.nameCollection(collectionsFor, photoId, name));
+      } catch {
+        flash(t.collections.nameFailed);
+      }
+    },
+    [collectionsFor, flash]
+  );
+
   // A detector that could not start is said once; bursts fall back to sharpness.
   const subjectError = current ? subjectProgress[current.shoot.id]?.error : null;
   useEffect(() => {
@@ -960,6 +979,9 @@ export function App() {
                   {t.compare.title}
                 </button>
               </div>
+              <button className="ghost-button" onClick={() => setExporting(true)} disabled={!photos.length} title={t.export.intro}>
+                {t.export.open}
+              </button>
               <button className="ghost-button" onClick={() => setFinishing(true)}>
                 {t.finish.open}
               </button>
@@ -999,6 +1021,7 @@ export function App() {
                 photoById={photoById}
                 isReady={isReady}
                 onChoose={(collection) => setFilters((value) => ({ ...value, collection }))}
+                onName={nameCollection}
               />
             )}
           </div>
@@ -1113,6 +1136,7 @@ export function App() {
               <Key caps={["1–5"]} label={t.keys.stars} />
               <Key caps={["6–9"]} label={t.keys.colors} />
               <Key caps={["Ctrl", "Z"]} label={t.keys.undo} />
+              <Key caps={["Ctrl", "E"]} label={t.keys.export} />
               <Key caps={["C"]} label={t.keys.compare} />
               <Key caps={["S"]} label={t.keys.stack} />
               <Key caps={["B"]} label={t.keys.review} />
@@ -1135,6 +1159,13 @@ export function App() {
         <CardImport card={cardOffer} onStart={startCardImport} onClose={() => setCardOffer(null)} />
       )}
 
+      {current && exporting && (
+        <Export
+          scopes={exportScopes(photos, selection, framesShown(photos, filters, picks, within))}
+          settled={marksStored}
+          onClose={() => setExporting(false)}
+        />
+      )}
       {current && finishing && (
         <Finish shootId={current.shoot.id} settled={marksStored} onChanged={reload} onClose={() => setFinishing(false)} />
       )}

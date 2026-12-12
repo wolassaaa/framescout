@@ -9,6 +9,7 @@ pub mod analyze;
 pub mod bursts;
 pub mod derive;
 pub mod dupes;
+pub mod export;
 pub mod finish;
 pub mod formats;
 pub mod holding;
@@ -24,6 +25,7 @@ mod wic;
 pub mod xmp;
 
 pub use derive::DerivedKind;
+pub use export::{ExportPlan, ExportProgress, ExportReport};
 pub use finish::{Destination, FinishOptions, FinishPlan, FinishReport, FinishSummary, UndoReport};
 pub use holding::{Held, HoldingFolder};
 pub use ingest::{Card, CopyPlan, CopyProgress, CopyReport};

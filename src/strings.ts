@@ -25,6 +25,7 @@ export const t = {
   demo: {
     noCards: "演示模式不能从存储卡导入，请在桌面程序中使用。",
     noImport: "演示模式不能导入，请在桌面程序中使用。",
+    noExport: "演示模式不能导出，请在桌面程序中使用。",
     model: "演示"
   },
   thumbSize: "缩略图大小",
@@ -78,7 +79,8 @@ export const t = {
     compare: "比较",
     stack: "叠放连拍",
     undo: "撤销",
-    finish: "收尾"
+    finish: "收尾",
+    export: "导出一份"
   },
   marks: {
     kept: "保留",
@@ -119,7 +121,7 @@ export const t = {
     topAfter: "张",
     topAll: "全部",
     topTitle:
-      "只看当前筛选结果里最好的 N 张，N 你自己填（发朋友圈填 9，想多留就填 90）。先取各组连拍的“最佳”，按清不清楚和主体评分排；不够再取次佳、备选；建议淘汰的和你淘汰过的不会进来。空着就是全部。筛出来后 Ctrl+A 全选，再打星或按 P 保留。",
+      "只看当前筛选结果里最好的 N 张，N 你自己填（发朋友圈填 9，想多留就填 90）。先取各组连拍的“最佳”：有车或人的排在空镜前面，车和人各按清不清楚和主体评分排、按比例取；不够再取次佳、备选；建议淘汰的和你淘汰过的不会进来。空着就是全部。筛出来后 Ctrl+A 全选，再打星或按 P 保留。",
     autoAdvance: "标记后下一张",
     reset: "清除筛选",
     showing: (shown: number, total: number) => `${shown.toLocaleString()} / ${total.toLocaleString()}`,
@@ -128,8 +130,14 @@ export const t = {
   },
   collections: {
     button: (count: number) => `合集 ${count}`,
-    title: "按车的外观自动归的组：同一支车队的车在一组。只是筛选，不改任何标记；点一组只看它，再点一次看全部。",
+    title:
+      "按车的外观自动归的组：长得像的车在一组，不认车队也不认车号。只是筛选，不改任何标记；点一组只看它，再点一次看全部。点开一组后可以给它起名；给两组起同一个名字，它们就合成一组。",
     count: (count: number) => `这一组 ${count.toLocaleString()} 张`,
+    named: (name: string, count: number) => `${name}，${count.toLocaleString()} 张`,
+    nameLabel: "这一组叫",
+    namePlaceholder: "起个名字，例如 梅赛德斯",
+    nameTitle: "回车保存。和另一组起同一个名字，两组就合成一组；清空名字再回车，就恢复成自动归的组。",
+    nameFailed: "名字没有存上",
     none: "还没有合集：检测模型看过这个拍摄的车之后，这里会按车的外观归好组。"
   },
   selection: (count: number) => `已选 ${count.toLocaleString()} 张`,
@@ -151,6 +159,54 @@ export const t = {
     position: (index: number, total: number) => `${index} / ${total}`,
     burst: (size: number) => `连拍 ${size} 张`,
     selected: (size: number) => `选中 ${size} 张`
+  },
+  export: {
+    open: "导出",
+    title: "导出一份",
+    intro: "把选好的照片另外复制一份到你指定的文件夹，方便发图或交片。原片不动、不改名；文件夹里已有的文件不会被覆盖。",
+    scope: "导出哪些",
+    scopes: {
+      selected: "选中的",
+      starred: "打了星的",
+      kept: "标了保留的",
+      shown: "当前筛选显示的"
+    } as Record<string, string>,
+    count: (count: number) => `${count.toLocaleString()} 张`,
+    withRaw: "连同 RAW 一起复制",
+    counting: "正在清点…",
+    plan: (photos: number, jpeg: string) => `${photos.toLocaleString()} 张 JPEG，共 ${jpeg}`,
+    planRaw: (raws: number, raw: string) => `；RAW ${raws.toLocaleString()} 个，共 ${raw}`,
+    planNoRaw: "；这些照片没有 RAW",
+    missing: (count: number) => `有 ${count.toLocaleString()} 张的原文件找不到（硬盘没接上，或已经移走），不会导出。`,
+    nothing: "这个范围里没有照片。先打星、标保留或选中几张。",
+    choose: "选文件夹并导出",
+    cancel: "取消",
+    running: "正在复制，每个文件写完都会校验…",
+    progress: (done: number, total: number) => `${done.toLocaleString()} / ${total.toLocaleString()} 张`,
+    stop: "停止",
+    stopping: "正在停下…",
+    doneTitle: "导出完成",
+    stoppedTitle: "导出已停止",
+    done: (photos: number, files: number, size: string) =>
+      `已导出 ${photos.toLocaleString()} 张：新复制 ${files.toLocaleString()} 个文件，共 ${size}。`,
+    alreadyThere: (files: number) => `${files.toLocaleString()} 个文件在文件夹里已经有一模一样的，没有重复复制。`,
+    renamed: (photos: number) =>
+      `${photos.toLocaleString()} 张和文件夹里另一张照片重名（比如两张卡上都有同一个文件名），复制时在名字后面加了 (2)。`,
+    stopped: "你中途停止了，已复制的都留在文件夹里；再导出一次会从没复制的接着来。",
+    dest: (path: string) => `文件夹：${path}`,
+    failedFiles: (count: number) => `${count.toLocaleString()} 个文件没有复制：`,
+    more: (count: number) => `还有 ${count.toLocaleString()} 个`,
+    reasons: {
+      missing: "原文件找不到",
+      "verify-failed": "复制后校验不一致，已丢弃这份副本",
+      "no-free-name": "文件夹里同名的文件太多"
+    } as Record<string, string>,
+    refused: {
+      "no-space": "目标盘的剩余空间不够放下这些照片，一张都没有复制。换个盘，或少导出一些。",
+      "shoot-busy": "正在收尾或撤销，等它结束后再导出。"
+    } as Record<string, string>,
+    failed: "导出没有完成",
+    close: "完成"
   },
   finish: {
     open: "收尾",

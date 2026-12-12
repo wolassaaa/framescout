@@ -123,13 +123,15 @@ export function unmarkedDeletes(files: Source[]): Breach[] {
 /**
  * Source files are read-only. Only the modules that own a write may touch the
  * disk: the cache (`derive`), the library database, the card copy (`ingest`),
- * finishing and its two destinations, and XMP sidecars (written by `finish`).
- * The Tauri layer writes nothing itself.
+ * finishing and its two destinations, XMP sidecars (written by `finish`),
+ * and exports (`export`: copies in a folder the person chose; the photos
+ * themselves are only read). The Tauri layer writes nothing itself.
  */
 export const WRITERS = new Set([
   "crates/core/src/derive.rs",
   "crates/core/src/library.rs",
   "crates/core/src/ingest.rs",
+  "crates/core/src/export.rs",
   "crates/core/src/finish.rs",
   "crates/core/src/holding.rs",
   "crates/core/src/recycle.rs"

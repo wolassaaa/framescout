@@ -1642,6 +1642,69 @@ kbd {
   font-size: 11px;
 }
 
+.collection-label {
+  position: absolute;
+  left: 4px;
+  bottom: 3px;
+  max-width: calc(100% - 44px);
+  padding: 0 5px;
+  border-radius: 3px;
+  overflow: hidden;
+  background: rgb(13 12 11 / 0.72);
+  color: var(--paper);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.collection-name {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--paper-dim);
+  white-space: nowrap;
+}
+
+.collection-name input {
+  width: 176px;
+  padding: 4px 8px;
+  border: 1px solid var(--rule);
+  border-radius: 6px;
+  background: var(--carbon-0);
+  color: var(--paper);
+  font: inherit;
+}
+
+.collection-name input:focus-visible {
+  outline: 2px solid var(--pencil);
+  outline-offset: 1px;
+}
+
+.export-scopes {
+  display: grid;
+  gap: 6px;
+}
+
+.export-scopes label,
+.export-raw {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--paper);
+  cursor: pointer;
+}
+
+.export-scopes label.is-off {
+  color: var(--paper-faint);
+  cursor: default;
+}
+
+.export-scopes input,
+.export-raw input {
+  accent-color: var(--pencil);
+}
+
 .collection[aria-selected="true"] {
   border-color: var(--pencil);
   box-shadow: 0 0 0 1px var(--pencil);

@@ -16,9 +16,9 @@ use framescout_core::analyze::Subject;
 use framescout_core::ingest;
 use framescout_core::library::eager_previews;
 use framescout_core::{
-    Card, CopyPlan, CopyProgress, CopyReport, DerivedKind, Destination, FinishOptions, FinishPlan,
-    FinishReport, FinishSummary, Held, HoldingFolder, Library, MarkUpdate, Photo, RecycleBin,
-    Shoot, SystemBin, UndoReport,
+    Card, CopyPlan, CopyProgress, CopyReport, DerivedKind, Destination, ExportPlan, ExportReport,
+    FinishOptions, FinishPlan, FinishReport, FinishSummary, Held, HoldingFolder, Library,
+    MarkUpdate, Photo, RecycleBin, Shoot, SystemBin, UndoReport,
 };
 use rayon::prelude::*;
 use serde::Serialize;
@@ -36,6 +36,8 @@ struct AppState {
     /// runs at a time, and never during a card import: each of them changes
     /// which files a shoot has.
     moving: Arc<AtomicBool>,
+    /// Set to stop the export that is running after the photo it is at.
+    export_stop: Arc<AtomicBool>,
     /// The subject detector's model file, when the app was built with the
     /// detector and a model is on this machine. `None`: no subject analysis.
     subject_model: Option<PathBuf>,
@@ -699,6 +701,69 @@ async fn car_collections(
     blocking(move || library.car_collections(&shoot_id)).await
 }
 
+/// Calls the collection `photo_id` is in `name` (an empty name takes it
+/// away); collections with one name are one. Returns the shoot's collections.
+#[tauri::command]
+async fn name_collection(
+    state: State<'_, AppState>,
+    shoot_id: String,
+    photo_id: String,
+    name: String,
+) -> CommandResult<Vec<framescout_core::analyze::collect::Collection>> {
+    let library = state.library.clone();
+    blocking(move || library.name_collection(&shoot_id, &photo_id, &name)).await
+}
+
+/// What exporting `photo_ids` would copy: how many photos and RAWs, and
+/// how large they are. Changes nothing.
+#[tauri::command]
+async fn export_plan(
+    state: State<'_, AppState>,
+    photo_ids: Vec<String>,
+) -> CommandResult<ExportPlan> {
+    let library = state.library.clone();
+    blocking(move || {
+        Ok(framescout_core::export::plan(
+            &library.export_sources(&photo_ids)?,
+        ))
+    })
+    .await
+}
+
+/// Copies `photo_ids` (with their RAWs when `with_raw`) into the folder
+/// `dest`, which the person chose. The photos are only read and nothing in
+/// the folder is overwritten. Emits `export-progress` after each photo.
+/// Refused while a finishing run moves files (`shoot-busy`).
+#[tauri::command]
+async fn export_photos(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    photo_ids: Vec<String>,
+    dest: String,
+    with_raw: bool,
+) -> CommandResult<ExportReport> {
+    if state.moving.load(Ordering::SeqCst) {
+        return Err(BUSY.into());
+    }
+    let stop = state.export_stop.clone();
+    stop.store(false, Ordering::SeqCst);
+    let library = state.library.clone();
+    blocking(move || {
+        let sources = library.export_sources(&photo_ids)?;
+        framescout_core::export::run(&sources, Path::new(&dest), with_raw, &mut |progress| {
+            let _ = app.emit("export-progress", progress.clone());
+            !stop.load(Ordering::SeqCst)
+        })
+    })
+    .await
+}
+
+/// Stops the running export after the photo it is copying.
+#[tauri::command]
+fn cancel_export(state: State<'_, AppState>) {
+    state.export_stop.store(true, Ordering::SeqCst);
+}
+
 /// How often the drives are looked at for a memory card.
 const CARD_POLL: Duration = Duration::from_secs(2);
 
@@ -1158,6 +1223,7 @@ pub fn run() {
                 data_dir,
                 import: Mutex::new(None),
                 moving: Arc::new(AtomicBool::new(false)),
+                export_stop: Arc::new(AtomicBool::new(false)),
                 #[cfg(feature = "detector")]
                 finder: Arc::new(Mutex::new(None)),
                 #[cfg(feature = "detector")]
@@ -1189,7 +1255,11 @@ pub fn run() {
             start_card_import,
             cancel_card_import,
             card_import_running,
-            shoot_photos
+            shoot_photos,
+            export_plan,
+            export_photos,
+            cancel_export,
+            name_collection
         ])
         .run(tauri::generate_context!())
         .expect("error while running FrameScout");

@@ -94,6 +94,38 @@ export interface Collection {
   /** The photo that stands for the group. */
   cover: string;
   photos: string[];
+  /** What the person calls the group; groups given one name are one collection. */
+  name?: string | null;
+}
+
+/** What an export would copy. Nothing has been written. */
+export interface ExportPlan {
+  photos: number;
+  /** Of those, the ones with a RAW beside the JPEG. */
+  raws: number;
+  jpegBytes: number;
+  rawBytes: number;
+  /** Photos whose JPEG is no longer where the library has it. */
+  missing: number;
+}
+
+export interface ExportProgress {
+  photosDone: number;
+  photos: number;
+}
+
+export interface ExportReport {
+  dest: string;
+  /** Photos whose every wanted file is in the folder now. */
+  photos: number;
+  copiedFiles: number;
+  /** Files that were in the folder already, with the same bytes. */
+  alreadyThere: number;
+  /** Photos copied under a numbered name, beside another file of theirs. */
+  renamed: number;
+  bytes: number;
+  failed: Array<{ file: string; reason: string }>;
+  stopped: boolean;
 }
 
 /** How far the detector is through a shoot, or why it could not start. */
@@ -372,6 +404,13 @@ interface Backend {
   shootPhotos(shootId: string): Promise<OpenedShoot>;
   /** The shoot's cars grouped by look, largest first; empty until the detector has looked at them. */
   carCollections(shootId: string): Promise<Collection[]>;
+  /** Calls the collection `photoId` is in `name` (empty: no name). Returns the shoot's collections. */
+  nameCollection(shootId: string, photoId: string, name: string): Promise<Collection[]>;
+  exportPlan(photoIds: string[]): Promise<ExportPlan>;
+  /** Copies the photos into `dest`; the photos are only read and nothing there is overwritten. */
+  exportPhotos(photoIds: string[], dest: string, withRaw: boolean): Promise<ExportReport>;
+  cancelExport(): Promise<void>;
+  onExportProgress(handler: (event: ExportProgress) => void): Promise<UnlistenFn>;
   onCardInserted(handler: (card: Card) => void): Promise<UnlistenFn>;
   onCardRemoved(handler: (root: string) => void): Promise<UnlistenFn>;
   onImportProgress(handler: (event: ImportProgress) => void): Promise<UnlistenFn>;
@@ -414,6 +453,11 @@ const desktopBackend: Backend = {
   cardImportRunning: () => invoke<string | null>("card_import_running"),
   shootPhotos: (shootId) => invoke<OpenedShoot>("shoot_photos", { shootId }),
   carCollections: (shootId) => invoke<Collection[]>("car_collections", { shootId }),
+  nameCollection: (shootId, photoId, name) => invoke<Collection[]>("name_collection", { shootId, photoId, name }),
+  exportPlan: (photoIds) => invoke<ExportPlan>("export_plan", { photoIds }),
+  exportPhotos: (photoIds, dest, withRaw) => invoke<ExportReport>("export_photos", { photoIds, dest, withRaw }),
+  cancelExport: () => invoke<void>("cancel_export"),
+  onExportProgress: (handler) => listen<ExportProgress>("export-progress", (event) => handler(event.payload)),
   onCardInserted: (handler) => listen<Card>("card-inserted", (event) => handler(event.payload)),
   onCardRemoved: (handler) => listen<string>("card-removed", (event) => handler(event.payload)),
   onImportProgress: (handler) => listen<ImportProgress>("import-progress", (event) => handler(event.payload)),
@@ -569,6 +613,31 @@ const demoBackend: Backend = {
   cardImportRunning: async () => null,
   shootPhotos: (shootId) => demoBackend.openShoot(shootId),
   carCollections: async (shootId) => (await demoManifest()).collections?.[shootId] ?? [],
+  // The demo keeps a name on the one group; joining groups of one name is the library's work.
+  nameCollection: async (shootId, photoId, name) => {
+    const collections = (await demoManifest()).collections?.[shootId] ?? [];
+    const named = collections.find((collection) => collection.photos.includes(photoId));
+    if (named) named.name = name.trim() || null;
+    return [...collections];
+  },
+  exportPlan: async (photoIds) => {
+    const wanted = new Set(photoIds);
+    const photos = Object.values((await demoManifest()).photos)
+      .flat()
+      .filter((photo) => wanted.has(photo.id));
+    return {
+      photos: photos.length,
+      raws: photos.filter((photo) => photo.rawPath).length,
+      jpegBytes: photos.reduce((sum, photo) => sum + photo.fileSize, 0),
+      rawBytes: 0,
+      missing: 0
+    };
+  },
+  exportPhotos: async () => {
+    throw new Error(t.demo.noExport);
+  },
+  cancelExport: async () => {},
+  onExportProgress: async () => () => {},
   onSubject: async () => () => {},
   onSubjectProgress: async () => () => {},
   holdingFolder: async () => null,

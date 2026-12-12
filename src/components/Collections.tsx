@@ -1,4 +1,4 @@
-import type { CSSProperties } from "react";
+import { useEffect, useState, type CSSProperties } from "react";
 import { fileUrl, type Collection, type Photo } from "../api";
 import { t } from "../strings";
 
@@ -10,6 +10,8 @@ interface CollectionsProps {
   isReady: (photoId: string) => boolean;
   /** A photo of the collection to show, or null for every photo. */
   onChoose: (photoId: string | null) => void;
+  /** Names the collection the photo is in; an empty name takes the name away. */
+  onName: (photoId: string, name: string) => Promise<void>;
 }
 
 /** The part of a thumbnail its subject is in, with a little room around it. */
@@ -26,11 +28,39 @@ function onSubject(photo: Photo): CSSProperties {
 /**
  * The shoot's cars grouped by what they look like, as a row of covers:
  * choosing one shows only its photos. It is a filter; it marks nothing.
+ * The chosen one can be given a name, and groups given one name are one.
  */
-export function Collections({ collections, within, photoById, isReady, onChoose }: CollectionsProps) {
+export function Collections({ collections, within, photoById, isReady, onChoose, onName }: CollectionsProps) {
+  const chosen = within ? collections.find((collection) => within.has(collection.cover)) : undefined;
+  const chosenName = chosen?.name ?? "";
+  const [name, setName] = useState(chosenName);
+  // Another group chosen, or the name stored: the box shows what the library has.
+  useEffect(() => setName(chosenName), [chosen?.cover, chosenName]);
+
   return (
     <div className="collections" role="tablist" aria-label={t.collections.title} title={t.collections.title}>
       {collections.length === 0 && <span className="faint">{t.collections.none}</span>}
+      {chosen && (
+        <label className="collection-name" title={t.collections.nameTitle}>
+          {t.collections.nameLabel}
+          <input
+            type="text"
+            value={name}
+            maxLength={40}
+            placeholder={t.collections.namePlaceholder}
+            onChange={(event) => setName(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") {
+                void onName(chosen.cover, name);
+                event.currentTarget.blur();
+              } else if (event.key === "Escape") {
+                setName(chosenName);
+                event.currentTarget.blur();
+              }
+            }}
+          />
+        </label>
+      )}
       {collections.map((collection) => {
         const cover = photoById.get(collection.cover);
         const chosen = within?.has(collection.cover) ?? false;
@@ -40,7 +70,11 @@ export function Collections({ collections, within, photoById, isReady, onChoose 
             role="tab"
             className="collection"
             aria-selected={chosen}
-            aria-label={t.collections.count(collection.photos.length)}
+            aria-label={
+              collection.name
+                ? t.collections.named(collection.name, collection.photos.length)
+                : t.collections.count(collection.photos.length)
+            }
             onClick={() => onChoose(chosen ? null : collection.cover)}
           >
             {cover && isReady(cover.id) ? (
@@ -48,6 +82,7 @@ export function Collections({ collections, within, photoById, isReady, onChoose 
             ) : (
               <span className="collection-blank" />
             )}
+            {collection.name && <span className="collection-label">{collection.name}</span>}
             <span className="mono">{collection.photos.length.toLocaleString()}</span>
           </button>
         );

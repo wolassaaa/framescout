@@ -14,7 +14,7 @@
 //! own, some split in two by the side the car was seen from, and one group
 //! of what the detector had wrongly called a car.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use serde::Serialize;
 
@@ -45,6 +45,42 @@ pub struct Collection {
     /// The photo that stands for the group: a well-scored one near its mean look.
     pub cover: String,
     pub photos: Vec<String>,
+    /// What the person calls the group, when they have named it.
+    pub name: Option<String>,
+}
+
+/// The collections with the names the person gave them. `names` says, for
+/// some photos, what the group each is in is called. Groups given the same
+/// name become one collection, under the cover of the largest: that is how
+/// the person joins what the grouping split. Named collections come first,
+/// then the others, each largest first.
+pub fn named(found: Vec<Collection>, names: &HashMap<String, String>) -> Vec<Collection> {
+    let mut out: Vec<Collection> = Vec::with_capacity(found.len());
+    for mut collection in found {
+        // When the grouping has since put two names in one group, the
+        // name on the first photo in file order stands.
+        collection.name = names
+            .iter()
+            .filter(|(photo, _)| collection.photos.contains(photo))
+            .min_by(|a, b| a.0.cmp(b.0))
+            .map(|(_, name)| name.clone());
+        let same = collection.name.as_ref().and_then(|name| {
+            out.iter()
+                .position(|other| other.name.as_ref() == Some(name))
+        });
+        match same {
+            Some(at) => out[at].photos.extend(collection.photos),
+            None => out.push(collection),
+        }
+    }
+    out.sort_by(|a, b| {
+        b.name
+            .is_some()
+            .cmp(&a.name.is_some())
+            .then(b.photos.len().cmp(&a.photos.len()))
+            .then(a.cover.cmp(&b.cover))
+    });
+    out
 }
 
 fn unit(mut look: Vec<f32>) -> Vec<f32> {
@@ -203,6 +239,7 @@ pub fn collections_at(cars: &[Car], likeness: f32) -> Vec<Collection> {
             Collection {
                 cover: cars[cover].photo.to_owned(),
                 photos: frames.iter().map(|&at| cars[at].photo.to_owned()).collect(),
+                name: None,
             }
         })
         .collect();
@@ -222,6 +259,42 @@ fn bursts_over(units: &[Vec<f32>]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn groups_given_one_name_become_one_collection() {
+        let group = |cover: &str, photos: &[&str]| Collection {
+            cover: cover.to_owned(),
+            photos: photos.iter().map(|photo| (*photo).to_owned()).collect(),
+            name: None,
+        };
+        let found = vec![
+            group("a1", &["a1", "a2", "a3", "a4"]),
+            group("b1", &["b1", "b2", "b3"]),
+            group("c1", &["c1", "c2"]),
+            group("d1", &["d1"]),
+        ];
+        // Nothing named: nothing changes.
+        assert_eq!(named(found.clone(), &HashMap::new()), found);
+        let names: HashMap<String, String> =
+            [("b2", "Mercedes"), ("d1", "Mercedes"), ("c2", "Ferrari")]
+                .into_iter()
+                .map(|(photo, name)| (photo.to_owned(), name.to_owned()))
+                .collect();
+        let out = named(found, &names);
+        let seen: Vec<(Option<&str>, &str, usize)> = out
+            .iter()
+            .map(|c| (c.name.as_deref(), c.cover.as_str(), c.photos.len()))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                (Some("Mercedes"), "b1", 4),
+                (Some("Ferrari"), "c1", 2),
+                (None, "a1", 4)
+            ]
+        );
+        assert_eq!(out[0].photos, ["b1", "b2", "b3", "d1"]);
+    }
 
     /// A look that says "car" (the first number) and one livery (`team`),
     /// with a little of `wobble` so no two frames are the same.
