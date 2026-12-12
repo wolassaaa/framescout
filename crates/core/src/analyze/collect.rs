@@ -61,6 +61,13 @@ pub const SMALLEST: usize = 6;
 const MOST_UNITS: usize = 3000;
 /// The likeness for that first joining: the same car from the same side.
 const SAME: f32 = 0.7;
+/// A group without a name is offered the name of a group whose mean look is
+/// at least this alike (cosine). On the two labelled shoots, with the
+/// largest group of each livery named, the six offers made at 0.5 were all
+/// the right livery, and seven groups of one livery or none were offered
+/// nothing. A livery not yet named is offered the name of the one most like
+/// it: on 3.13 the green car's group and the silver one's are 0.77 alike.
+pub const ALIKE: f32 = 0.5;
 /// With fewer cars judged than this, what blur does to a look is not estimated.
 const JUDGED: usize = 12;
 
@@ -84,6 +91,13 @@ pub struct Collection {
     pub photos: Vec<String>,
     /// What the person calls the group, when they have named it.
     pub name: Option<String>,
+    /// For a group without a name: the name of the named group it looks
+    /// most like, when it looks much like one. A hint for the person, who
+    /// gives the name or does not.
+    pub alike: Option<String>,
+    /// The group's mean look, for telling which groups look alike.
+    #[serde(skip)]
+    pub look: Vec<f32>,
 }
 
 /// The collections with the names the person gave them. `names` says, for
@@ -91,9 +105,12 @@ pub struct Collection {
 /// name become one collection, under the cover of the largest: that is how
 /// the person joins what the grouping split. Named collections come first,
 /// then the others, each largest first.
-pub fn named(found: Vec<Collection>, names: &HashMap<String, String>) -> Vec<Collection> {
-    let mut out: Vec<Collection> = Vec::with_capacity(found.len());
-    for mut collection in found {
+///
+/// A group without a name is offered ([`Collection::alike`]) the name of
+/// the named group whose mean look it is most like, when the two are at
+/// least [`ALIKE`] alike: one livery often comes out as several groups.
+pub fn named(mut found: Vec<Collection>, names: &HashMap<String, String>) -> Vec<Collection> {
+    for collection in &mut found {
         // When the grouping has since put two names in one group, the
         // name on the first photo in file order stands.
         collection.name = names
@@ -101,6 +118,27 @@ pub fn named(found: Vec<Collection>, names: &HashMap<String, String>) -> Vec<Col
             .filter(|(photo, _)| collection.photos.contains(photo))
             .min_by(|a, b| a.0.cmp(b.0))
             .map(|(_, name)| name.clone());
+    }
+    let offers: Vec<Option<String>> = found
+        .iter()
+        .map(|collection| {
+            if collection.name.is_some() || collection.look.is_empty() {
+                return None;
+            }
+            found
+                .iter()
+                .filter(|other| other.look.len() == collection.look.len())
+                .filter_map(|other| {
+                    Some((other.name.as_ref()?, dot(&other.look, &collection.look)))
+                })
+                .filter(|(_, likeness)| *likeness >= ALIKE)
+                .max_by(|a, b| a.1.total_cmp(&b.1))
+                .map(|(name, _)| name.clone())
+        })
+        .collect();
+    let mut out: Vec<Collection> = Vec::with_capacity(found.len());
+    for (mut collection, offer) in found.into_iter().zip(offers) {
+        collection.alike = offer;
         let same = collection.name.as_ref().and_then(|name| {
             out.iter()
                 .position(|other| other.name.as_ref() == Some(name))
@@ -318,6 +356,8 @@ pub fn collections_at(cars: &[Car], spread: f32) -> Vec<Collection> {
                 cover: cars[cover].photo.to_owned(),
                 photos: frames.iter().map(|&at| cars[at].photo.to_owned()).collect(),
                 name: None,
+                alike: None,
+                look: middle,
             }
         })
         .collect();
@@ -370,6 +410,8 @@ mod tests {
             cover: cover.to_owned(),
             photos: photos.iter().map(|photo| (*photo).to_owned()).collect(),
             name: None,
+            alike: None,
+            look: Vec::new(),
         };
         let found = vec![
             group("a1", &["a1", "a2", "a3", "a4"]),
@@ -398,6 +440,46 @@ mod tests {
             ]
         );
         assert_eq!(out[0].photos, ["b1", "b2", "b3", "d1"]);
+    }
+
+    #[test]
+    fn a_group_without_a_name_is_offered_the_name_of_the_group_it_looks_most_like() {
+        let group = |cover: &str, look: &[f32]| Collection {
+            cover: cover.to_owned(),
+            photos: vec![cover.to_owned()],
+            name: None,
+            alike: None,
+            look: look.to_vec(),
+        };
+        let found = vec![
+            group("a", &[1.0, 0.0, 0.0]),
+            group("b", &[0.8, 0.6, 0.0]),
+            group("c", &[0.0, 0.0, 1.0]),
+            group("d", &[0.0, 1.0, 0.0]),
+            group("e", &[]),
+        ];
+        // No group has a name: there is none to offer.
+        assert!(named(found.clone(), &HashMap::new())
+            .iter()
+            .all(|group| group.alike.is_none()));
+        let names: HashMap<String, String> = [("a", "Mercedes"), ("d", "Ferrari")]
+            .into_iter()
+            .map(|(photo, name)| (photo.to_owned(), name.to_owned()))
+            .collect();
+        let out = named(found, &names);
+        let offered = |cover: &str| {
+            out.iter()
+                .find(|group| group.cover == cover)
+                .and_then(|group| group.alike.as_deref())
+        };
+        // Most like the group named Mercedes, and much like it.
+        assert_eq!(offered("b"), Some("Mercedes"));
+        // Like neither; and a group whose look is not known.
+        assert_eq!(offered("c"), None);
+        assert_eq!(offered("e"), None);
+        // A group with a name is offered none.
+        assert_eq!(offered("a"), None);
+        assert_eq!(offered("d"), None);
     }
 
     /// A look that says "car" (the first number) and one livery (`team`),

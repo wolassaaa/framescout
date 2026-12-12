@@ -1904,6 +1904,17 @@ kbd {
   font-size: 12px;
 }
 
+.collection-same.is-offered {
+  border-color: var(--pencil);
+  color: var(--pencil);
+}
+
+.collection-label.is-hint {
+  border: 1px dashed var(--rule);
+  color: var(--paper-dim);
+  font-style: italic;
+}
+
 .collection-same:hover,
 .collection-same:focus-visible {
   border-color: var(--pencil);

@@ -142,6 +142,12 @@ export const t = {
     nameTitle: "回车保存。和另一组起同一个名字，两组就合成一组；清空名字再回车，就恢复成自动归的组。",
     nameFailed: "名字没有存上",
     sameAs: "或者和这组是同一种车：",
+    looksLike: "看着最像：",
+    offeredTitle: (name: string) =>
+      `这一组的外观最像“${name}”那一组。点一下就也叫“${name}”，和它合成一组；点错了，清空名字再回车就分开。`,
+    hint: (name: string) => `像 ${name}？`,
+    hintTitle: (name: string) => `还没起名。外观最像你起名为“${name}”的那一组，只是提示：点开它再决定。`,
+    countAlike: (count: number, name: string) => `这一组 ${count.toLocaleString()} 张，看着像“${name}”`,
     sameAsTitle: (name: string) => `把这一组也叫“${name}”，和它合成一组`,
     none: "还没有合集：检测模型看过这个拍摄的车之后，这里会按车的外观归好组。"
   },

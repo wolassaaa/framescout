@@ -96,6 +96,8 @@ export interface Collection {
   photos: string[];
   /** What the person calls the group; groups given one name are one collection. */
   name?: string | null;
+  /** For a group without a name: the name of the named group it looks most like, when much alike. */
+  alike?: string | null;
 }
 
 /** What an export would copy. Nothing has been written. */

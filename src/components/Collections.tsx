@@ -37,10 +37,12 @@ export function Collections({ collections, within, photoById, isReady, onChoose,
   // Another group chosen, or the name stored: the box shows what the library has.
   useEffect(() => setName(chosenName), [chosen?.cover, chosenName]);
   // The names other groups have: one car often comes out as several groups,
-  // and giving them one name is how they become one.
-  const others = [...new Set(collections.flatMap((collection) => collection.name ?? []))].filter(
-    (other) => other !== chosenName
-  );
+  // and giving them one name is how they become one. The name of the group
+  // this one looks most like comes first.
+  const offered = chosen?.alike ?? null;
+  const others = [...new Set(collections.flatMap((collection) => collection.name ?? []))]
+    .filter((other) => other !== chosenName)
+    .sort((a, b) => Number(b === offered) - Number(a === offered));
 
   return (
     <div className="collections" role="tablist" aria-label={t.collections.title} title={t.collections.title}>
@@ -68,13 +70,13 @@ export function Collections({ collections, within, photoById, isReady, onChoose,
       )}
       {chosen && others.length > 0 && (
         <span className="collection-names">
-          <span className="faint">{t.collections.sameAs}</span>
+          <span className="faint">{offered ? t.collections.looksLike : t.collections.sameAs}</span>
           {others.map((other) => (
             <button
               key={other}
               type="button"
-              className="collection-same"
-              title={t.collections.sameAsTitle(other)}
+              className={`collection-same${other === offered ? " is-offered" : ""}`}
+              title={other === offered ? t.collections.offeredTitle(other) : t.collections.sameAsTitle(other)}
               onClick={() => void onName(chosen.cover, other)}
             >
               {other}
@@ -94,8 +96,11 @@ export function Collections({ collections, within, photoById, isReady, onChoose,
             aria-label={
               collection.name
                 ? t.collections.named(collection.name, collection.photos.length)
-                : t.collections.count(collection.photos.length)
+                : collection.alike
+                  ? t.collections.countAlike(collection.photos.length, collection.alike)
+                  : t.collections.count(collection.photos.length)
             }
+            title={!collection.name && collection.alike ? t.collections.hintTitle(collection.alike) : undefined}
             onClick={() => onChoose(chosen ? null : collection.cover)}
           >
             {cover && isReady(cover.id) ? (
@@ -104,6 +109,9 @@ export function Collections({ collections, within, photoById, isReady, onChoose,
               <span className="collection-blank" />
             )}
             {collection.name && <span className="collection-label">{collection.name}</span>}
+            {!collection.name && collection.alike && (
+              <span className="collection-label is-hint">{t.collections.hint(collection.alike)}</span>
+            )}
             <span className="mono">{collection.photos.length.toLocaleString()}</span>
           </button>
         );
