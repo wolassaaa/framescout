@@ -12,7 +12,7 @@ use rayon::prelude::*;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
-use crate::analyze::collect::{collections_at, named, Car, Collection, LIKENESS};
+use crate::analyze::collect::{collections_at, named, Car, Collection, SPREAD};
 use crate::analyze::scorecard::Category;
 use crate::analyze::subject::RACING_LINE;
 use crate::analyze::{self, Frame, Score, Subject, MEASURE_VERSION, MOTORSPORT, SUBJECT_VERSION};
@@ -690,11 +690,11 @@ impl Library {
     /// The shoot's cars grouped by what they look like
     /// (`analyze::collect`), the largest group first.
     pub fn car_collections(&self, shoot_id: &str) -> Result<Vec<Collection>> {
-        self.car_collections_at(shoot_id, LIKENESS)
+        self.car_collections_at(shoot_id, SPREAD)
     }
 
-    /// [`Library::car_collections`] at another likeness, for trying one out.
-    pub fn car_collections_at(&self, shoot_id: &str, likeness: f32) -> Result<Vec<Collection>> {
+    /// [`Library::car_collections`] at another spread, for trying one out.
+    pub fn car_collections_at(&self, shoot_id: &str, spread: f32) -> Result<Vec<Collection>> {
         let looks = self.car_looks(shoot_id)?;
         let photos = self.photos(shoot_id)?;
         let cars: Vec<Car> = photos
@@ -717,7 +717,7 @@ impl Library {
                 statement.query_map(params![shoot_id], |row| Ok((row.get(0)?, row.get(1)?)))?;
             rows.collect::<rusqlite::Result<_>>()?
         };
-        Ok(named(collections_at(&cars, likeness), &names))
+        Ok(named(collections_at(&cars, spread), &names))
     }
 
     /// Calls the collection `photo_id` is in `name` (trimmed; an empty name

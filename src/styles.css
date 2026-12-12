@@ -1887,6 +1887,29 @@ kbd {
   outline-offset: 1px;
 }
 
+.collection-names {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.collection-same {
+  padding: 3px 9px;
+  border: 1px solid var(--rule);
+  border-radius: 999px;
+  background: none;
+  color: var(--paper);
+  font-size: 12px;
+}
+
+.collection-same:hover,
+.collection-same:focus-visible {
+  border-color: var(--pencil);
+  color: var(--pencil);
+}
+
 .export-scopes {
   display: grid;
   gap: 6px;

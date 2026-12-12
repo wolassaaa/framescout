@@ -36,6 +36,11 @@ export function Collections({ collections, within, photoById, isReady, onChoose,
   const [name, setName] = useState(chosenName);
   // Another group chosen, or the name stored: the box shows what the library has.
   useEffect(() => setName(chosenName), [chosen?.cover, chosenName]);
+  // The names other groups have: one car often comes out as several groups,
+  // and giving them one name is how they become one.
+  const others = [...new Set(collections.flatMap((collection) => collection.name ?? []))].filter(
+    (other) => other !== chosenName
+  );
 
   return (
     <div className="collections" role="tablist" aria-label={t.collections.title} title={t.collections.title}>
@@ -60,6 +65,22 @@ export function Collections({ collections, within, photoById, isReady, onChoose,
             }}
           />
         </label>
+      )}
+      {chosen && others.length > 0 && (
+        <span className="collection-names">
+          <span className="faint">{t.collections.sameAs}</span>
+          {others.map((other) => (
+            <button
+              key={other}
+              type="button"
+              className="collection-same"
+              title={t.collections.sameAsTitle(other)}
+              onClick={() => void onName(chosen.cover, other)}
+            >
+              {other}
+            </button>
+          ))}
+        </span>
       )}
       {collections.map((collection) => {
         const cover = photoById.get(collection.cover);

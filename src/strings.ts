@@ -134,13 +134,15 @@ export const t = {
   collections: {
     button: (count: number) => `合集 ${count}`,
     title:
-      "按车的外观自动归的组：长得像的车在一组，不认车队也不认车号。只是筛选，不改任何标记；点一组只看它，再点一次看全部。点开一组后可以给它起名；给两组起同一个名字，它们就合成一组。",
+      "按车的外观自动归的组：长得像的车在一组，不认车队也不认车号。只是筛选，不改任何标记；点一组只看它，再点一次看全部。点开一组后可以给它起名。同一种车常会分成几组：给它们起同一个名字，就合成一组。",
     count: (count: number) => `这一组 ${count.toLocaleString()} 张`,
     named: (name: string, count: number) => `${name}，${count.toLocaleString()} 张`,
     nameLabel: "这一组叫",
     namePlaceholder: "起个名字，例如 梅赛德斯",
     nameTitle: "回车保存。和另一组起同一个名字，两组就合成一组；清空名字再回车，就恢复成自动归的组。",
     nameFailed: "名字没有存上",
+    sameAs: "或者和这组是同一种车：",
+    sameAsTitle: (name: string) => `把这一组也叫“${name}”，和它合成一组`,
     none: "还没有合集：检测模型看过这个拍摄的车之后，这里会按车的外观归好组。"
   },
   selection: (count: number) => `已选 ${count.toLocaleString()} 张`,

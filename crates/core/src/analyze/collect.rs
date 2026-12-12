@@ -7,10 +7,18 @@
 //! like other blurred cars, whatever its livery, so what the judge's
 //! reading of sharpness (`Subject::sharp`) explains of a look is taken out
 //! as well. To keep the work small a
-//! burst is grouped as one, by the mean of its frames, and groups are joined
-//! by average linkage, the two most alike first, until no two are alike
-//! enough. A burst can follow several cars, so at the end each frame goes
-//! to the group whose mean look it is most like.
+//! burst is grouped as one, by the mean of its frames.
+//!
+//! The person names the groups, and groups given one name become one. So a
+//! group of two liveries is the costly mistake (naming cannot put it
+//! right) and one livery in two groups the cheap one. Groups are therefore
+//! joined by Ward's rule: the two whose joining spreads the bursts least
+//! about their group's mean look, until the cheapest join would spread
+//! them too much. Joining two large groups costs more than joining two
+//! small ones as far apart, so two liveries that are much alike stay two
+//! groups once there are many frames of each. A burst can follow several
+//! cars, so at the end each frame goes to the group whose mean look it is
+//! most like.
 //!
 //! On 1,600 cars of one race day (3.15, 2026-12-12) the groups came out as
 //! the teams: each of eight liveries and the safety car in a group of its
@@ -22,15 +30,30 @@
 //! put in one group, 84% were one livery (77% before) and 87% of the pairs
 //! of one livery were in one group (74%); on 3.15, 98% (97%) and 89% (76%).
 //! Two liveries that are alike in everything but hue (a silver car with
-//! teal, a green one) still come out as one group.
+//! teal, a green one) still came out as one group: on 3.13 they were more
+//! alike than two groups of one livery were on 3.15, so no likeness told
+//! them apart.
+//!
+//! Ward's rule was checked against the same labels. Of the labelled cars,
+//! those in a group mostly of their own livery: 95% on 3.13, in 17 groups
+//! (88% in 22 groups when joined by mean likeness), with that silver car
+//! and the green one apart; 98% on 3.15, in 21 groups (96% in 21), where
+//! the two liveries with the most frames now come out as five and three
+//! groups, to be given one name each.
 
 use std::collections::{BTreeMap, HashMap};
 
 use serde::Serialize;
 
-/// Two groups less alike than this stay apart: the mean cosine likeness of
-/// their bursts, with the shoot's mean look taken out.
-pub const LIKENESS: f32 = 0.3;
+/// Two groups less alike than this are never joined: the mean cosine
+/// likeness of their bursts, with the shoot's mean look taken out. It keeps
+/// the unlike liveries of a small shoot apart, where no join costs much.
+pub const LIKENESS: f32 = 0.1;
+/// Joining stops when the cheapest join would add this much, times the
+/// square root of the number of bursts, to the bursts' squared distances
+/// from their groups' mean looks. With the square root a half or a quarter
+/// of either shoot came out in about as many groups as the whole.
+pub const SPREAD: f32 = 0.15;
 /// A group of fewer photos is not shown as a collection.
 pub const SMALLEST: usize = 6;
 /// More bursts than this are first joined to the first burst each is nearly
@@ -123,11 +146,11 @@ fn mean<'a>(looks: impl Iterator<Item = &'a [f32]>, dims: usize) -> Vec<f32> {
 /// The collections among `cars`, the largest first. A car whose group is
 /// smaller than [`SMALLEST`] is in none.
 pub fn collections(cars: &[Car]) -> Vec<Collection> {
-    collections_at(cars, LIKENESS)
+    collections_at(cars, SPREAD)
 }
 
-/// [`collections`] with another likeness under which groups stay apart, for trying one out.
-pub fn collections_at(cars: &[Car], likeness: f32) -> Vec<Collection> {
+/// [`collections`] with another [`SPREAD`], for trying one out.
+pub fn collections_at(cars: &[Car], spread: f32) -> Vec<Collection> {
     let dims = cars.first().map_or(0, |car| car.look.len());
     let cars: Vec<&Car> = cars
         .iter()
@@ -177,8 +200,10 @@ pub fn collections_at(cars: &[Car], likeness: f32) -> Vec<Collection> {
         }
     }
 
-    // Average linkage: join the two most alike until none are alike enough.
+    // Ward's rule: join the two groups whose joining costs least, until
+    // the cheapest join costs too much.
     let n = units.len();
+    let limit = spread * (n as f32).sqrt();
     let mut like = vec![f32::MIN; n * n];
     for i in 0..n {
         for j in i + 1..n {
@@ -188,40 +213,66 @@ pub fn collections_at(cars: &[Car], likeness: f32) -> Vec<Collection> {
         }
     }
     let mut size = vec![1.0f32; n];
+    // For each group, the likenesses of every two of its bursts added up,
+    // each burst with itself too: with the size, how spread the group is.
+    let mut within = vec![1.0f32; n];
     let mut alive = vec![true; n];
-    let nearest = |like: &[f32], alive: &[bool], i: usize| {
+    // What joining two groups adds to the bursts' squared distances from
+    // their group's mean look; groups too unlike are not to be joined.
+    let cost = |like: &[f32], size: &[f32], within: &[f32], i: usize, j: usize| {
+        let alike = like[i * n + j];
+        if alike < LIKENESS {
+            return f32::INFINITY;
+        }
+        let (a, b) = (size[i], size[j]);
+        a * b / (a + b) * (within[i] / (a * a) + within[j] / (b * b) - 2.0 * alike)
+    };
+    let cheapest = |like: &[f32], size: &[f32], within: &[f32], alive: &[bool], i: usize| {
         (0..n)
             .filter(|&j| j != i && alive[j])
-            .map(|j| (j, like[i * n + j]))
-            .fold(
-                (i, f32::MIN),
-                |best, next| if next.1 > best.1 { next } else { best },
-            )
+            .map(|j| (j, cost(like, size, within, i, j)))
+            .fold((i, f32::INFINITY), |best, next| {
+                if next.1 < best.1 {
+                    next
+                } else {
+                    best
+                }
+            })
     };
-    let mut best: Vec<(usize, f32)> = (0..n).map(|i| nearest(&like, &alive, i)).collect();
+    let mut best: Vec<(usize, f32)> = (0..n)
+        .map(|i| cheapest(&like, &size, &within, &alive, i))
+        .collect();
     while let Some(i) = (0..n)
         .filter(|&i| alive[i])
-        .max_by(|&a, &b| best[a].1.total_cmp(&best[b].1))
+        .min_by(|&a, &b| best[a].1.total_cmp(&best[b].1))
     {
         let (j, value) = best[i];
-        if j == i || value < likeness {
+        if j == i || value >= limit {
             break;
         }
+        let between = like[i * n + j];
         for k in (0..n).filter(|&k| alive[k] && k != i && k != j) {
             let joined =
                 (size[i] * like[i * n + k] + size[j] * like[j * n + k]) / (size[i] + size[j]);
             like[i * n + k] = joined;
             like[k * n + i] = joined;
         }
+        within[i] += within[j] + 2.0 * size[i] * size[j] * between;
         size[i] += size[j];
         alive[j] = false;
         let moved = std::mem::take(&mut members[j]);
         members[i].extend(moved);
-        // A mean of two likenesses is no more than the larger, so only the
-        // rows that pointed at the two joined need looking at again.
+        // Only what a row costs with the two joined has changed: a row that
+        // pointed at either is looked at again, any other only against the
+        // joined group.
         for k in (0..n).filter(|&k| alive[k]) {
             if k == i || best[k].0 == i || best[k].0 == j {
-                best[k] = nearest(&like, &alive, k);
+                best[k] = cheapest(&like, &size, &within, &alive, k);
+            } else {
+                let joined = cost(&like, &size, &within, k, i);
+                if joined < best[k].1 {
+                    best[k] = (i, joined);
+                }
             }
         }
     }
@@ -453,6 +504,54 @@ mod tests {
         assert_eq!(found.len(), 2, "{found:?}");
         assert!(one_livery(&found), "{found:?}");
         assert!(found.iter().all(|group| group.photos.len() == 12));
+    }
+
+    #[test]
+    fn two_liveries_much_alike_are_two_collections_for_the_person_to_name() {
+        // Five liveries; the first two share a colour, so they are more
+        // alike than any other two (a silver car with teal, a green one).
+        let look = |team: usize, wobble: usize| {
+            let mut look = vec![0.0f32; 12];
+            look[0] = 3.0;
+            look[1 + team] = 1.0;
+            if team < 2 {
+                look[6] = 1.5;
+            }
+            look[7 + wobble % 5] += 0.1;
+            unit(look)
+        };
+        let mut looks = Vec::new();
+        for team in 0..5usize {
+            for frame in 0..20usize {
+                looks.push((
+                    format!("t{team}-{frame:02}"),
+                    (team * 100 + frame / 2) as u32,
+                    look(team, frame),
+                ));
+            }
+        }
+        let cars: Vec<Car> = looks
+            .iter()
+            .map(|(photo, burst, look)| Car {
+                photo,
+                burst: *burst,
+                look,
+                score: 90,
+                sharp: None,
+            })
+            .collect();
+        let found = collections(&cars);
+        // A group of two liveries cannot be put right by naming it; two
+        // groups of one livery can, by giving them one name.
+        assert_eq!(found.len(), 5, "{found:?}");
+        for group in &found {
+            assert_eq!(group.photos.len(), 20);
+            let livery = &group.photos[0][..2];
+            assert!(
+                group.photos.iter().all(|photo| photo.starts_with(livery)),
+                "{group:?}"
+            );
+        }
     }
 
     #[test]
