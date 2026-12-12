@@ -33,6 +33,7 @@ _internal/
 
 # Local models, caches and scratch data
 models/*.onnx
+models/*/
 .cache/
 tmp/
 test-tmp/

@@ -6,6 +6,8 @@
 
 ## 运行
 
+第一次在一台新电脑上装：给人看的步骤和踩过的坑在 [docs/INSTALL.md](docs/INSTALL.md)，交给编程 agent 代办的版本在 [docs/AGENT-SETUP.md](docs/AGENT-SETUP.md)。`scripts\setup-check.ps1` 只读地检查这台电脑缺什么，`scripts\get-models.ps1` 下载并校验模型。
+
 需要 Node.js 20+、Rust（MSVC 工具链）和 WebView2（Windows 11 自带）。
 
 ```bash
