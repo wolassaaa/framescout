@@ -50,6 +50,12 @@ export const defaultFilters: Filters = {
   stack: false
 };
 
+/**
+ * What a shoot opens with: each burst stacked behind one frame, so a pass
+ * of fifty frames is one cell and not six rows of near-twins.
+ */
+export const openingFilters: Filters = { ...defaultFilters, stack: true };
+
 /** Faster than 1/1000 freezes; slower than 1/250 is a panning shot. */
 export function shutterBucket(seconds: number | null): ShutterFilter | null {
   if (seconds === null || seconds <= 0) return null;
@@ -131,17 +137,21 @@ export interface VisibleItem {
 
 /**
  * The frame that represents a burst: a kept one, else the best rated, else
- * one not rejected. Among equals the sharpest frame the quick pass does
- * not turn down wins, then the first.
+ * one not rejected. Among equals the one the scorer ranks first wins (the
+ * frame tagged best, when it is among them), then the sharpest frame the
+ * quick pass does not turn down, then the first.
  */
-function stackCover(members: Array<{ photo: Photo; frame: number }>) {
+function stackCover(members: Array<{ photo: Photo; frame: number }>, picks: Map<string, Suggestion>) {
   const decided = (photo: Photo) => (photo.flag === 1 ? 100 : 0) + photo.rating * 10 + (photo.flag === -1 ? -1000 : 0);
+  const rank = (photo: Photo) => picks.get(photo.id)?.rank ?? Infinity;
   const sharp = (photo: Photo) =>
     photo.score && photo.score.verdict !== "reject" ? photo.score.sharpness : -1;
   let best = members[0];
   for (const member of members) {
     const byPerson = decided(member.photo) - decided(best.photo);
-    if (byPerson > 0 || (byPerson === 0 && sharp(member.photo) > sharp(best.photo))) best = member;
+    const byRank = rank(best.photo) - rank(member.photo);
+    const better = byRank > 0 || (!(byRank < 0) && sharp(member.photo) > sharp(best.photo));
+    if (byPerson > 0 || (byPerson === 0 && better)) best = member;
   }
   return best;
 }
@@ -175,7 +185,7 @@ export function visibleItems(
   let group: Array<{ photo: Photo; frame: number }> = [];
   const flush = () => {
     if (!group.length) return;
-    const cover = stackCover(group);
+    const cover = stackCover(group, picks);
     items.push({ ...cover, stack: group.length });
     group = [];
   };
@@ -185,6 +195,20 @@ export function visibleItems(
   }
   flush();
   return sortBySharpness(items, filters.order);
+}
+
+/**
+ * Every frame the shown items stand for, in capture order: with bursts
+ * stacked, the frames behind each cover too. What "select all" selects, so
+ * marking a tag's frames in one go does not stop at the covers.
+ */
+export function framesShown(
+  photos: Photo[],
+  filters: Filters,
+  picks: Map<string, Suggestion> = suggestions(photos),
+  within: ReadonlySet<string> | null = null
+): string[] {
+  return photos.filter((photo) => matches(photo, filters, picks, within)).map((photo) => photo.id);
 }
 
 export interface FlagCounts {

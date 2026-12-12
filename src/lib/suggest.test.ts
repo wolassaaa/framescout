@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Photo, Score } from "../api";
-import { defaultFilters, visibleItems } from "./filters";
+import { defaultFilters, framesShown, openingFilters, visibleItems } from "./filters";
 import { pickCounts, pickOf, suggestions } from "./suggest";
 
 let serial = 0;
@@ -109,6 +109,25 @@ describe("suggestions", () => {
     // Kept by hand, it is the person's and carries no tag.
     const kept = frames.map((frame, index) => (index === 1 ? { ...frame, flag: 1 as const } : frame));
     expect(pickOf(kept[1], suggestions(kept))).toBeNull();
+  });
+
+  it("opens a shoot with each burst stacked behind the frame tagged best", () => {
+    expect(openingFilters).toEqual({ ...defaultFilters, stack: true });
+    const car = (sharp: number, sharpness: number, index: number) =>
+      photo({ burst: index, burstSize: 2, subject: { ...subject(95), sharp, edge: 6 } as Photo["subject"], score: quick(sharpness) });
+    // The first frame reads more texture; the judge is surer of the second.
+    const frames = [car(0.6, 900, 0), car(0.85, 500, 0), car(0.7, 500, 1), car(0.8, 400, 1)];
+    const picks = suggestions(frames);
+    const items = visibleItems(frames, openingFilters, picks);
+    expect(items.map((item) => [item.photo.id, item.stack])).toEqual([
+      [frames[1].id, 2],
+      [frames[3].id, 2]
+    ]);
+    expect(items.every((item) => picks.get(item.photo.id)?.pick === "best")).toBe(true);
+    // Select all means every frame the stacks stand for, so a tag can be marked in one go.
+    expect(framesShown(frames, openingFilters, picks)).toEqual(frames.map((frame) => frame.id));
+    expect(framesShown(frames, { ...openingFilters, pick: "drop" }, picks)).toEqual([]);
+    expect(framesShown(frames, { ...openingFilters, pick: "spare" }, picks)).toEqual([frames[0].id, frames[2].id]);
   });
 
   it("filters the shoot down to one tag, and rejecting keeps a frame there", () => {

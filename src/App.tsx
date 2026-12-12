@@ -31,6 +31,8 @@ import { Loupe } from "./components/Loupe";
 import {
   collectionOf,
   defaultFilters,
+  framesShown,
+  openingFilters,
   distinct,
   flagCounts,
   isFiltering,
@@ -117,7 +119,7 @@ export function App() {
   const [cursorId, setCursorId] = useState<string | null>(null);
   const [selection, setSelection] = useState<Set<string>>(new Set());
   const [anchorId, setAnchorId] = useState<string | null>(null);
-  const [filters, setFilters] = useState<Filters>(defaultFilters);
+  const [filters, setFilters] = useState<Filters>(openingFilters);
   const [collections, setCollections] = useState<Collection[]>([]);
   const [collectionsOpen, setCollectionsOpen] = useState(false);
   const [autoAdvance, setAutoAdvance] = useState(true);
@@ -231,7 +233,7 @@ export function App() {
       lastIndex.current = 0;
       setSelection(new Set());
       setAnchorId(null);
-      setFilters(defaultFilters);
+      setFilters(openingFilters);
       setCompare(null);
       setReview(null);
       setFinishing(false);
@@ -722,7 +724,7 @@ export function App() {
     if (event.ctrlKey || event.metaKey) {
       if (key === "z" && !event.shiftKey) step("undo");
       else if ((key === "z" && event.shiftKey) || key === "y") step("redo");
-      else if (key === "a" && !compare) setSelection(new Set(items.map((item) => item.photo.id)));
+      else if (key === "a" && !compare) setSelection(new Set(framesShown(photos, filters, picks, within)));
       else return;
       event.preventDefault();
       return;
