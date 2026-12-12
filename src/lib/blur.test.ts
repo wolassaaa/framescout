@@ -67,6 +67,13 @@ describe("blur where the camera focused", () => {
     const elsewhere = { ...missed, score: { ...missed.score!, ...off.score } } as Photo;
     expect(howSharp(elsewhere)).toBe("sharp");
     expect(sharpLooks(elsewhere).map((look) => look.look)).toEqual(["judge", "body"]);
+    // Points that only brush the car read the track or the fence beside it, so they do not count either.
+    const brushing = { ...missed, score: { ...missed.score!, focusBox: [0.55, 0.3, 0.4, 0.4] } } as Photo;
+    expect(howSharp(brushing)).toBe("sharp");
+    // Mostly on the car, they do.
+    const onIt = { ...missed, score: { ...missed.score!, focusBox: [0.45, 0.45, 0.2, 0.1] } } as Photo;
+    expect(howSharp(onIt)).toBe("blurred");
+    expect(worstLook(onIt)!.look).toBe("focus");
     // ...but they are all there is until the car has been looked at.
     const unseen = { ...elsewhere, subject: { ...elsewhere.subject!, sharp: null, edge: null } } as Photo;
     expect(howSharp(unseen)).toBe("blurred");

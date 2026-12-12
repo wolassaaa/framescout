@@ -106,7 +106,8 @@ const SHARPS: Sharp[] = ["blurred", "soft", "sharp"];
 
 /**
  * Every look at the frame's sharpness there is. A car is judged on the car:
- * when the camera's points are off it, what they read is left out.
+ * unless the camera's points are mostly on it (`focusOnSubject`), what they
+ * read is left out.
  */
 export function sharpLooks(photo: Pick<Photo, "score" | "subject">): SharpRead[] {
   const looks: SharpRead[] = [];
@@ -118,7 +119,7 @@ export function sharpLooks(photo: Pick<Photo, "score" | "subject">): SharpRead[]
     add("judge", photo.subject.sharp, JUDGE_LINES);
     add("body", photo.subject.edge, EDGE_LINES.car);
   }
-  if (!(looks.length && focusOffSubject(photo))) add("focus", photo.score?.focusEdge, edgeLines(photo));
+  if (!looks.length || focusOnSubject(photo)) add("focus", photo.score?.focusEdge, edgeLines(photo));
   return looks;
 }
 
@@ -168,6 +169,33 @@ export function focusOffSubject(photo: Pick<Photo, "score" | "subject">): boolea
   const [left, top, right, bottom] = [sx - sw / 10, sy - sh / 10, sx + sw * 1.1, sy + sh * 1.1];
   const [fx, fy, fw, fh] = focus;
   return fx + fw <= left || fx >= right || fy + fh <= top || fy >= bottom;
+}
+
+/** The share of the camera's AF box that must lie on the subject's box for what it reads to be about the subject. */
+const ON_SUBJECT = 0.5;
+
+/**
+ * Whether the camera's AF box lies mostly on the subject's box (grown as in
+ * `focusOffSubject`). True when either box is unknown.
+ *
+ * Points that only brush the car read the track or the fence beside it. Of
+ * the cars of 3.14 that the judge and the edge measure over the box both
+ * called sharp, the points read 19 as blurred (2026-12-12): 15 with under
+ * half the AF box on the car, and of 10 looked at, 7 were sharp cars, 2
+ * could not be told and 1 was smeared, which the points had read off the
+ * track.
+ */
+export function focusOnSubject(photo: Pick<Photo, "score" | "subject">): boolean {
+  const focus = photo.score?.focusBox as Box | null | undefined;
+  const subject = photo.subject?.box as Box | null | undefined;
+  if (!focus || !subject) return true;
+  const [sx, sy, sw, sh] = subject;
+  const [left, top, right, bottom] = [sx - sw / 10, sy - sh / 10, sx + sw * 1.1, sy + sh * 1.1];
+  const [fx, fy, fw, fh] = focus;
+  if (!(fw > 0) || !(fh > 0)) return false;
+  const wide = Math.min(fx + fw, right) - Math.max(fx, left);
+  const high = Math.min(fy + fh, bottom) - Math.max(fy, top);
+  return wide > 0 && high > 0 && (wide * high) / (fw * fh) >= ON_SUBJECT;
 }
 
 /**
