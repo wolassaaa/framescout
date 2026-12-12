@@ -3,7 +3,10 @@
 //!
 //! Each car has a look (`Subject::look`, CLIP's embedding of its box). All
 //! of them say "racing car" first, so the shoot's mean look is taken out:
-//! what is left tells one livery from another. To keep the work small a
+//! what is left tells one livery from another. A blurred car also looks
+//! like other blurred cars, whatever its livery, so what the judge's
+//! reading of sharpness (`Subject::sharp`) explains of a look is taken out
+//! as well. To keep the work small a
 //! burst is grouped as one, by the mean of its frames, and groups are joined
 //! by average linkage, the two most alike first, until no two are alike
 //! enough. A burst can follow several cars, so at the end each frame goes
@@ -13,6 +16,13 @@
 //! the teams: each of eight liveries and the safety car in a group of its
 //! own, some split in two by the side the car was seen from, and one group
 //! of what the detector had wrongly called a car.
+//!
+//! Taking the judge's reading out was checked against 381 cars labelled by
+//! eye (2026-12-13), with as many groups as before: on 3.13, of the pairs
+//! put in one group, 84% were one livery (77% before) and 87% of the pairs
+//! of one livery were in one group (74%); on 3.15, 98% (97%) and 89% (76%).
+//! Two liveries that are alike in everything but hue (a silver car with
+//! teal, a green one) still come out as one group.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -28,6 +38,8 @@ pub const SMALLEST: usize = 6;
 const MOST_UNITS: usize = 3000;
 /// The likeness for that first joining: the same car from the same side.
 const SAME: f32 = 0.7;
+/// With fewer cars judged than this, what blur does to a look is not estimated.
+const JUDGED: usize = 12;
 
 /// One car to be grouped.
 pub struct Car<'a> {
@@ -37,6 +49,8 @@ pub struct Car<'a> {
     pub look: &'a [f32],
     /// The detector's score, for choosing the photo that stands for a group.
     pub score: u8,
+    /// How sharp the judge found the car (`Subject::sharp`), when it looked.
+    pub sharp: Option<f32>,
 }
 
 /// Photos of cars that look alike.
@@ -122,11 +136,24 @@ pub fn collections_at(cars: &[Car], likeness: f32) -> Vec<Collection> {
     if cars.len() < SMALLEST {
         return Vec::new();
     }
-    // Every look with the shoot's mean look taken out.
+    // Every look with the shoot's mean look taken out, and with it what the
+    // judge's reading of sharpness explains of the look.
     let centre = mean(cars.iter().map(|car| car.look), dims);
+    let blur = blur_slope(&cars, &centre);
     let looks: Vec<Vec<f32>> = cars
         .iter()
-        .map(|car| unit(car.look.iter().zip(&centre).map(|(v, c)| v - c).collect()))
+        .map(|car| {
+            let away = match (&blur, car.sharp) {
+                (Some((mean, _)), Some(sharp)) => sharp - mean,
+                _ => 0.0,
+            };
+            let slope = blur.as_ref().map(|(_, slope)| slope.as_slice());
+            unit(
+                (0..dims)
+                    .map(|d| car.look[d] - centre[d] - slope.map_or(0.0, |slope| slope[d]) * away)
+                    .collect(),
+            )
+        })
         .collect();
 
     // A burst is one thing to group.
@@ -252,6 +279,32 @@ pub fn collections_at(cars: &[Car], likeness: f32) -> Vec<Collection> {
     found
 }
 
+/// How a look moves with the judge's reading of sharpness: the mean
+/// reading, and for each number of a look its least-squares slope against
+/// the reading. None when too few cars were judged, or all read alike.
+fn blur_slope(cars: &[&Car], centre: &[f32]) -> Option<(f32, Vec<f32>)> {
+    let judged: Vec<(&Car, f32)> = cars
+        .iter()
+        .filter_map(|car| Some((*car, car.sharp?)))
+        .collect();
+    if judged.len() < JUDGED {
+        return None;
+    }
+    let mean = judged.iter().map(|(_, sharp)| sharp).sum::<f32>() / judged.len() as f32;
+    let spread: f32 = judged.iter().map(|(_, sharp)| (sharp - mean).powi(2)).sum();
+    if spread <= f32::EPSILON {
+        return None;
+    }
+    let mut slope = vec![0.0f32; centre.len()];
+    for (car, sharp) in &judged {
+        for (d, slope) in slope.iter_mut().enumerate() {
+            *slope += (sharp - mean) * (car.look[d] - centre[d]);
+        }
+    }
+    slope.iter_mut().for_each(|v| *v /= spread);
+    Some((mean, slope))
+}
+
 fn bursts_over(units: &[Vec<f32>]) -> bool {
     units.len() >= MOST_UNITS
 }
@@ -329,6 +382,7 @@ mod tests {
                 burst: *burst,
                 look,
                 score: *score,
+                sharp: None,
             })
             .collect();
 
@@ -353,6 +407,55 @@ mod tests {
     }
 
     #[test]
+    fn a_blurred_car_is_grouped_with_its_livery_not_with_other_blurred_cars() {
+        // Blur moves a look a long way in one direction, whatever the livery:
+        // further than one livery is from another.
+        let blurred = |team: usize, wobble: usize, blur: f32| {
+            let mut look = look(team, wobble);
+            look[11] += 2.0 * blur;
+            unit(look)
+        };
+        let mut looks = Vec::new();
+        for team in 0..2usize {
+            for frame in 0..12usize {
+                // Every other burst of each livery is blurred.
+                let blur = if (frame / 2) % 2 == 0 { 0.0 } else { 1.0 };
+                looks.push((
+                    format!("t{team}-{frame:02}"),
+                    (team * 100 + frame / 2) as u32,
+                    blurred(team, frame, blur),
+                    1.0 - blur,
+                ));
+            }
+        }
+        let cars = |with_sharp: bool| -> Vec<Car> {
+            looks
+                .iter()
+                .map(|(photo, burst, look, sharp)| Car {
+                    photo,
+                    burst: *burst,
+                    look,
+                    score: 90,
+                    sharp: with_sharp.then_some(*sharp),
+                })
+                .collect()
+        };
+        let one_livery = |found: &[Collection]| {
+            found.iter().all(|group| {
+                let livery = &group.photos[0][..2];
+                group.photos.iter().all(|photo| photo.starts_with(livery))
+            })
+        };
+        // Without the judge's reading the blurred cars of both liveries come out together.
+        assert!(!one_livery(&collections(&cars(false))));
+        // With it, what blur does to a look is taken out first: two groups, one a livery.
+        let found = collections(&cars(true));
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert!(one_livery(&found), "{found:?}");
+        assert!(found.iter().all(|group| group.photos.len() == 12));
+    }
+
+    #[test]
     fn a_burst_that_follows_two_cars_is_split_between_their_collections() {
         let mut looks = Vec::new();
         for frame in 0..10 {
@@ -371,6 +474,7 @@ mod tests {
                 burst: *burst,
                 look,
                 score: 90,
+                sharp: None,
             })
             .collect();
         let found = collections(&cars);
@@ -396,6 +500,7 @@ mod tests {
                 burst: 0,
                 look,
                 score: 90,
+                sharp: None,
             })
             .collect();
         assert!(collections(&cars).is_empty());

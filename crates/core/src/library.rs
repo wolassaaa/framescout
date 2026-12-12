@@ -705,6 +705,7 @@ impl Library {
                     burst: photo.burst,
                     look: looks.get(&photo.id)?,
                     score: photo.subject.as_ref()?.score,
+                    sharp: photo.subject.as_ref()?.sharp,
                 })
             })
             .collect();
