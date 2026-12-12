@@ -33,7 +33,7 @@ const PADDING = 28;
  * spare, one to drop), else the quick pass's doubt. No spare or drop tag on
  * a frame the person has kept.
  */
-function QualityBadge({ photo, picks }: { photo: Photo; picks: Map<string, Suggestion> }) {
+export function QualityBadge({ photo, picks }: { photo: Photo; picks: Map<string, Suggestion> }) {
   const score = photo.score;
   const reasons = score ? score.reasons.map((reason) => t.quality.reasons[reason]).join(t.listJoin) : "";
   const measured = score ? `${t.quality.sharpness} ${Math.round(score.sharpness)}${reasons ? ` · ${reasons}` : ""}` : "";

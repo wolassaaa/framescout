@@ -316,7 +316,7 @@ input:focus-visible {
 .workspace {
   height: 100%;
   display: grid;
-  grid-template-rows: auto auto minmax(0, 1fr) auto;
+  grid-template-rows: auto auto minmax(0, 1fr) auto auto;
   background: var(--carbon-0);
 }
 
@@ -658,6 +658,137 @@ input:focus-visible {
   width: 100%;
   height: 100%;
   object-fit: cover;
+}
+
+/* The burst behind the frame under the cursor, under the grid and the loupe. */
+.burst-strip {
+  display: flex;
+  align-items: stretch;
+  gap: 16px;
+  height: 84px;
+  /* A row of the workspace's grid: it must not widen the column to fit a long burst. */
+  min-width: 0;
+  padding: 8px 20px;
+  border-top: 1px solid var(--rule);
+  background: var(--carbon-1);
+  overflow: hidden;
+}
+
+.burst-strip.is-empty {
+  align-items: center;
+  font-size: 12px;
+}
+
+.burst-strip-head {
+  flex: none;
+  width: 190px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 3px;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.burst-strip-head strong {
+  color: var(--paper);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.burst-tally {
+  margin-right: 8px;
+  color: var(--paper-dim);
+}
+
+.burst-tally.is-pick-best {
+  color: var(--safe);
+}
+
+.burst-tally.is-pick-spare {
+  color: var(--pencil);
+}
+
+.burst-tally.is-pick-drop {
+  color: var(--label-red);
+}
+
+.burst-strip-frames {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  gap: 6px;
+  /* Room for the cursor's ring, which sits outside the frame. */
+  padding: 2px;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+
+.burst-frame {
+  position: relative;
+  flex: 0 0 auto;
+  width: 96px;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 2px;
+  background: var(--carbon-2);
+  overflow: hidden;
+}
+
+.burst-frame img,
+.burst-frame-blank {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+/* Behind a stack's cover, or hidden by a filter: there, but not in the grid. */
+.burst-frame.is-behind img {
+  opacity: 0.55;
+}
+
+.burst-frame.is-behind:hover img {
+  opacity: 0.9;
+}
+
+.burst-frame.is-rejected img {
+  opacity: 0.32;
+  filter: grayscale(0.7);
+}
+
+.burst-frame.is-cursor {
+  box-shadow: 0 0 0 2px var(--pencil);
+}
+
+.burst-frame.is-kept::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 3px;
+  background: var(--safe);
+}
+
+.burst-frame .quality-badge {
+  left: 3px;
+  bottom: 4px;
+  padding: 0 5px;
+  font-size: 9px;
+}
+
+.burst-frame-number {
+  position: absolute;
+  right: 3px;
+  top: 3px;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: rgb(13 12 11 / 0.72);
+  color: var(--paper-dim);
+  font-size: 9px;
 }
 
 /* Inspector sheet */

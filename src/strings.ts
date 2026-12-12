@@ -78,6 +78,7 @@ export const t = {
     colors: "色标",
     compare: "比较",
     stack: "叠放连拍",
+    strip: "连拍条",
     undo: "撤销",
     finish: "收尾",
     export: "导出一份"
@@ -355,6 +356,14 @@ export const t = {
     moving: "收尾还没结束，结束后再导入。"
   },
   stackOf: (count: number) => `${count} 张连拍`,
+  strip: {
+    title: (size: number, at: number) => `这组连拍 ${size} 张 · 第 ${at} 张`,
+    size: (size: number) => `这组连拍 ${size} 张`,
+    tally: (tag: string, count: number) => `${tag} ${count}`,
+    hint: "点一帧并排比较 · T 收起",
+    alone: "这张不在连拍里，前后没有同组的照片。",
+    behind: (fileName: string) => `${fileName}（叠在封面后面，或被筛选隐藏；点一下并排比较）`
+  },
   review: {
     title: "按组筛",
     position: (index: number, total: number) => `第 ${index.toLocaleString()} 组 / 共 ${total.toLocaleString()} 组`,

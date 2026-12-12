@@ -257,6 +257,28 @@ export function burstMates(
   return (shown.length >= 2 ? shown : burst).map((item) => item.id);
 }
 
+/** A frame of a burst as the strip shows it. */
+export interface StripFrame {
+  photo: Photo;
+  /** Its place in the shoot, from 0. */
+  frame: number;
+  /** Whether the grid has a cell of its own for it: not behind a stack's cover, not filtered out. */
+  shown: boolean;
+}
+
+/**
+ * The burst `photo` is in, every frame in the order it was taken, whatever
+ * the filters hide: what came before and after it. Empty for a frame on its own.
+ */
+export function burstStrip(photos: Photo[], photo: Photo, items: VisibleItem[]): StripFrame[] {
+  const shown = new Set(items.map((item) => item.photo.id));
+  const strip: StripFrame[] = [];
+  photos.forEach((item, frame) => {
+    if (item.burst === photo.burst) strip.push({ photo: item, frame, shown: shown.has(item.id) });
+  });
+  return strip.length > 1 ? strip : [];
+}
+
 export interface FlagCounts {
   all: number;
   unflagged: number;

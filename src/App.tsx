@@ -21,6 +21,7 @@ import { Sweep } from "./components/Sweep";
 import { CardImport } from "./components/CardImport";
 import { Compare, compareWindow } from "./components/Compare";
 import { CopyBar, CopyResult } from "./components/CopyStatus";
+import { BurstStrip } from "./components/BurstStrip";
 import { Collections } from "./components/Collections";
 import { Export } from "./components/Export";
 import { FilterBar } from "./components/FilterBar";
@@ -33,6 +34,7 @@ import {
   collectionOf,
   defaultFilters,
   burstMates,
+  burstStrip,
   framesShown,
   openingFilters,
   distinct,
@@ -152,6 +154,8 @@ export function App() {
   const [subjectProgress, setSubjectProgress] = useState<Record<string, SubjectProgress>>({});
   const [showInfo, setShowInfo] = useState(false);
   const [showKeys, setShowKeys] = useState(true);
+  /** The row under the grid and the loupe that lays out the burst of the frame under the cursor. */
+  const [showStrip, setShowStrip] = useState(true);
   const [cellSize, setCellSize] = useState(240);
   const [importing, setImporting] = useState(false);
   const [dragging, setDragging] = useState(false);
@@ -211,6 +215,8 @@ export function App() {
   }, [items, cursorId, photoById, filters.stack]);
   lastIndex.current = cursor;
   const photo: Photo | undefined = compare ? photoById.get(compare.ids[compare.focus]) : items[cursor]?.photo;
+  const stripOpen = showStrip && !compare && !review && items.length > 0;
+  const strip = useMemo(() => (stripOpen && photo ? burstStrip(photos, photo, items) : []), [stripOpen, photo, photos, items]);
   const comparePhotos = useMemo(
     () => (compare ? compare.ids.map((id) => photoById.get(id)).filter((item): item is Photo => Boolean(item)) : []),
     [compare, photoById]
@@ -799,6 +805,9 @@ export function App() {
         case "i":
           setShowInfo((value) => !value);
           break;
+        case "t":
+          setShowStrip((value) => !value);
+          break;
         case "f":
           setFinishing(true);
           break;
@@ -1128,6 +1137,26 @@ export function App() {
             )}
           </main>
 
+          {stripOpen && (
+            <BurstStrip
+              frames={strip}
+              current={photo?.id ?? null}
+              picks={picks}
+              isReady={isReady}
+              onPick={(frame) => {
+                // A frame with a cell of its own takes the cursor; one behind a cover or a filter
+                // is shown beside the rest of its burst.
+                if (frame.shown) {
+                  setCursorId(frame.photo.id);
+                  return;
+                }
+                const ids = strip.map((entry) => entry.photo.id);
+                setCompare({ ids, focus: ids.indexOf(frame.photo.id), label: t.compare.burst(ids.length), returnTo: view });
+                setZoomed(false);
+              }}
+            />
+          )}
+
           {showKeys && !review && (
             <footer className="keys">
               <Key caps={["P"]} label={t.keys.keep} />
@@ -1139,6 +1168,7 @@ export function App() {
               <Key caps={["Ctrl", "E"]} label={t.keys.export} />
               <Key caps={["C"]} label={t.keys.compare} />
               <Key caps={["S"]} label={t.keys.stack} />
+              <Key caps={["T"]} label={t.keys.strip} />
               <Key caps={["B"]} label={t.keys.review} />
               <Key caps={["F"]} label={t.keys.finish} />
               <span className="key-rule" aria-hidden />

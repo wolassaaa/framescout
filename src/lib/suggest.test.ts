@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Photo, Score } from "../api";
-import { burstMates, defaultFilters, framesShown, openingFilters, visibleItems } from "./filters";
+import { burstMates, burstStrip, defaultFilters, framesShown, openingFilters, visibleItems } from "./filters";
 import { pickCounts, pickOf, suggestions, topFrames } from "./suggest";
 
 let serial = 0;
@@ -170,6 +170,26 @@ describe("suggestions", () => {
     expect(shown({ top: 2 })).toEqual([frames[0].id, frames[3].id]);
     expect(shown({ top: 1, pick: "spare" })).toEqual([frames[1].id]);
     expect(framesShown(frames, { ...defaultFilters, top: 2 }, picks)).toEqual([frames[0].id, frames[3].id]);
+  });
+
+  it("lays a frame's burst out in the order it was taken, saying which frames the grid shows", () => {
+    const lone = photo({ burst: 30 });
+    const burst = [0, 1, 2, 3].map(() => photo({ burst: 31, burstSize: 4, subject: subject(90), score: quick(500) }));
+    const after = photo({ burst: 32 });
+    const frames = [lone, ...burst, after];
+    const picks = suggestions(frames);
+    // Stacked: the grid shows one cell for the burst; the strip shows all four, with their place in the shoot.
+    const stacked = visibleItems(frames, { ...defaultFilters, stack: true }, picks);
+    const cover = stacked.find((item) => item.photo.burst === 31)!;
+    const strip = burstStrip(frames, cover.photo, stacked);
+    expect(strip.map((entry) => entry.photo.id)).toEqual(burst.map((frame) => frame.id));
+    expect(strip.map((entry) => entry.frame)).toEqual([1, 2, 3, 4]);
+    expect(strip.map((entry) => entry.shown)).toEqual(burst.map((frame) => frame.id === cover.photo.id));
+    // Unstacked, every frame is in the grid.
+    const loose = visibleItems(frames, defaultFilters, picks);
+    expect(burstStrip(frames, burst[2], loose).every((entry) => entry.shown)).toBe(true);
+    // A frame on its own has no strip.
+    expect(burstStrip(frames, lone, loose)).toEqual([]);
   });
 
   it("compares a frame with its whole burst when the filter leaves it alone", () => {
