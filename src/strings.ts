@@ -103,8 +103,16 @@ export const t = {
       reject: "只看建议淘汰的"
     },
     qualityCount: (count: number) => ` (${count.toLocaleString()})`,
-    pickTitle: "按评分给每张打的建议标签。只是建议：筛出来后按 P / X 才算数，Ctrl+A 可全选当前看到的。带“？”的是建议留、但清不清楚拿不准的（偏软，或模型分不清），“其中拿不准”把它们筛出来给你看一眼。",
-    pick: { all: "建议：全部", best: "最佳", second: "次佳", unsure: "其中拿不准", drop: "建议淘汰", blurred: "其中糊的" },
+    pickTitle: "按评分给每张打的建议标签。只是建议：筛出来后按 P / X 才算数，Ctrl+A 可全选当前看到的。带“？”的是建议留、但清不清楚拿不准的（偏软，或模型分不清），“其中拿不准”把它们筛出来给你看一眼。“备选”本身清楚、主体完好，只是同组已经留了更好的：不算在“建议淘汰”里，要不要一起淘汰由你定。",
+    pick: {
+      all: "建议：全部",
+      best: "最佳",
+      second: "次佳",
+      unsure: "其中拿不准",
+      spare: "备选",
+      drop: "建议淘汰",
+      blurred: "其中糊的"
+    },
     order: { time: "按时间", "soft-first": "最糊的在前", "sharp-first": "最清晰的在前" },
     stack: "叠放连拍",
     autoAdvance: "标记后下一张",
@@ -416,14 +424,14 @@ export const t = {
     } as Record<string, string>,
     hint: "只是建议，照片怎么处理由你按 P / X 决定。保留过的照片不再提示。",
     badge: { review: "存疑" },
-    pick: { best: "最佳", second: "次佳", drop: "淘汰" },
+    pick: { best: "最佳", second: "次佳", spare: "备选", drop: "淘汰" },
     blurredTag: "糊",
     softTag: "偏软",
     doubtTag: "分不清",
     /** After 最佳 / 次佳 on a frame that is not surely sharp. */
     unsureMark: "？",
     pickWhy: (
-      pick: "best" | "second" | "drop",
+      pick: "best" | "second" | "spare" | "drop",
       rank: number,
       size: number,
       names: string[],
@@ -439,7 +447,13 @@ export const t = {
           : (size === 1
               ? "单张，没有同组可比"
               : `同组 ${size} 张里排第 ${rank + 1}（按${names.join("、")}${names.length > 1 ? "综合" : ""}）` +
-                (pick === "drop" ? "，排在要留的几张之后，建议淘汰" : pick === "best" ? "，组内最佳" : "，建议一起留")) +
+                (pick === "drop"
+                  ? "，排在要留的几张之后，建议淘汰"
+                  : pick === "spare"
+                    ? "；本身清楚、主体完好，只是同组已留了更好的，留不留由你定"
+                    : pick === "best"
+                      ? "，组内最佳"
+                      : "，建议一起留")) +
             (sharp === "soft" ? `；${said}` : "") +
             (off ? "；对焦框和检测到的主体不在一处" : ""),
     measured: (done: number, total: number) => `清晰度 ${done.toLocaleString()} / ${total.toLocaleString()}`

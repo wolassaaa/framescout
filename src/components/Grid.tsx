@@ -29,9 +29,9 @@ interface GridProps {
 const PADDING = 28;
 
 /**
- * The scorer's tag on a frame (best of its burst, one to keep with it, one
- * to drop), else the quick pass's doubt. No drop tag on a frame the person
- * has kept.
+ * The scorer's tag on a frame (best of its burst, one to keep with it, a
+ * spare, one to drop), else the quick pass's doubt. No spare or drop tag on
+ * a frame the person has kept.
  */
 function QualityBadge({ photo, picks }: { photo: Photo; picks: Map<string, Suggestion> }) {
   const score = photo.score;
@@ -44,7 +44,7 @@ function QualityBadge({ photo, picks }: { photo: Photo; picks: Map<string, Sugge
     const said = suggestion.sharp && suggestion.by ? t.review.sharpBy[suggestion.by][suggestion.sharp] : "";
     const why = t.quality.pickWhy(pick, suggestion.rank, suggestion.size, names, suggestion.off, suggestion.sharp, said);
     const blurred = pick === "drop" && suggestion.sharp === "blurred";
-    const unsure = pick !== "drop" && suggestion.sharp === "soft";
+    const unsure = (pick === "best" || pick === "second") && suggestion.sharp === "soft";
     return (
       <span
         className={`quality-badge is-pick-${pick}${unsure ? " is-unsure" : ""}`}

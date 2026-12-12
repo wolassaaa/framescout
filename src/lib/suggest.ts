@@ -2,15 +2,30 @@ import type { Photo } from "../api";
 import { burstsOf, keepFor, ranked } from "./burstReview";
 import { rankBurst, rankKeys, worstLook, type Measure, type Sharp, type SharpLook } from "./rank";
 import { suggestionStands } from "./sharpness";
+import { GOOD_SCORE } from "./triage";
 
 /**
  * What the scorer proposes for each frame, as a tag the person can filter
- * by: the best of its burst, one of the others it would keep, or one it
- * would drop. The tags follow the same ranking and keep count as the burst
- * review, so filtering by a tag shows what confirming a burst would do.
+ * by: the best of its burst, one of the others it would keep, a spare, or
+ * one it would drop. The tags follow the same ranking and keep count as the
+ * burst review: confirming a burst keeps its best and second frames and
+ * rejects the spares with the ones to drop.
+ *
+ * A spare is past the keep line and nothing is wrong with it: it is sharp
+ * on every look and its subject is a good one (`spare`). It is a twin of
+ * what the burst keeps, so it is not shown as a frame the scorer turned
+ * down, and the person decides apart from those whether twins go.
  * A tag is only a proposal: nothing is marked until the person marks it.
  */
-export type Pick = "best" | "second" | "drop";
+export type Pick = "best" | "second" | "spare" | "drop";
+
+const SUBJECTS = new Set(["car", "people"]);
+
+/** A good picture in its own right: sharp on every look, of a car or people the detector scores well. */
+function spare(photo: Photo, sharp: Sharp | null): boolean {
+  const subject = photo.subject;
+  return sharp === "sharp" && !!subject && SUBJECTS.has(subject.category) && subject.score >= GOOD_SCORE;
+}
 
 export interface Suggestion {
   pick: Pick;
@@ -47,7 +62,7 @@ export function suggestions(photos: Photo[]): Map<string, Suggestion> {
         result.set(photo.id, { pick: "drop", rank, size, measures: [], value, off, sharp, by });
         return;
       }
-      const pick: Pick = rank >= keep ? "drop" : rank === 0 ? "best" : "second";
+      const pick: Pick = rank >= keep ? (spare(photo, sharp) ? "spare" : "drop") : rank === 0 ? "best" : "second";
       result.set(photo.id, { pick, rank, size, measures: ranking.measures, value, off, sharp, by });
     });
   }
@@ -56,12 +71,12 @@ export function suggestions(photos: Photo[]): Map<string, Suggestion> {
 
 /**
  * Whether a photo carries a tag as it is now. A frame kept by hand is the
- * person's decision, so it no longer counts as one to drop.
+ * person's decision, so it no longer counts as a spare or as one to drop.
  */
 export function pickOf(photo: Photo, picks: Map<string, Suggestion>): Pick | null {
   const suggestion = picks.get(photo.id);
   if (!suggestion) return null;
-  if (suggestion.pick === "drop" && !suggestionStands(photo)) return null;
+  if ((suggestion.pick === "drop" || suggestion.pick === "spare") && !suggestionStands(photo)) return null;
   return suggestion.pick;
 }
 
@@ -82,7 +97,7 @@ export function unsureKeep(photo: Photo, picks: Map<string, Suggestion>): boolea
 export type PickCounts = Record<Pick | "blurred" | "unsure", number>;
 
 export function pickCounts(photos: Photo[], picks: Map<string, Suggestion>): PickCounts {
-  const counts: PickCounts = { best: 0, second: 0, drop: 0, blurred: 0, unsure: 0 };
+  const counts: PickCounts = { best: 0, second: 0, spare: 0, drop: 0, blurred: 0, unsure: 0 };
   for (const photo of photos) {
     const pick = pickOf(photo, picks);
     if (pick) counts[pick] += 1;

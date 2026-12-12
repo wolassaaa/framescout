@@ -122,6 +122,7 @@ describe("blur where the camera focused", () => {
     expect(pickCounts(burst, picks)).toEqual({
       best: 0,
       second: 0,
+      spare: 0,
       drop: 2,
       blurred: 2,
       unsure: 0

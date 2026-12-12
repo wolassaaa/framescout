@@ -1360,6 +1360,11 @@ kbd {
   color: var(--paper-dim);
 }
 
+/* Past the keep line with nothing wrong with it. */
+.quality-badge.is-pick-spare {
+  color: var(--pencil);
+}
+
 .quality-badge.is-pick-drop {
   color: var(--label-red);
 }

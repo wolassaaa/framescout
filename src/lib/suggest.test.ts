@@ -91,7 +91,24 @@ describe("suggestions", () => {
     frames[1] = { ...frames[1], flag: 1 };
     const picks = suggestions(frames);
     expect(pickOf(frames[1], picks)).toBeNull();
-    expect(pickCounts(frames, picks)).toEqual({ best: 1, second: 0, drop: 0, blurred: 0, unsure: 0 });
+    expect(pickCounts(frames, picks)).toEqual({ best: 1, second: 0, spare: 0, drop: 0, blurred: 0, unsure: 0 });
+  });
+
+  it("tags a sharp, good frame past the keep line as a spare, not as one to drop", () => {
+    const car = (sharp: number, score = 95) =>
+      photo({ burstSize: 4, subject: { ...subject(score), sharp, edge: 6 } as Photo["subject"], score: quick(500) });
+    // The second is as good a picture as the best; the third the judge cannot tell; the fourth is cut by the frame.
+    const frames = [car(0.8), car(0.7), car(0.4), car(0.75, 70)];
+    const picks = suggestions(frames);
+    expect(frames.map((frame) => picks.get(frame.id)?.pick)).toEqual(["best", "spare", "drop", "drop"]);
+    expect(pickCounts(frames, picks)).toMatchObject({ best: 1, second: 0, spare: 1, drop: 2 });
+    const shown = (pick: "spare" | "drop") =>
+      visibleItems(frames, { ...defaultFilters, pick }).map((item) => item.photo.id);
+    expect(shown("spare")).toEqual([frames[1].id]);
+    expect(shown("drop")).toEqual([frames[2].id, frames[3].id]);
+    // Kept by hand, it is the person's and carries no tag.
+    const kept = frames.map((frame, index) => (index === 1 ? { ...frame, flag: 1 as const } : frame));
+    expect(pickOf(kept[1], suggestions(kept))).toBeNull();
   });
 
   it("filters the shoot down to one tag, and rejecting keeps a frame there", () => {
