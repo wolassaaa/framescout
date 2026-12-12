@@ -94,6 +94,41 @@ export function unsureKeep(photo: Photo, picks: Map<string, Suggestion>): boolea
   return (pick === "best" || pick === "second") && picks.get(photo.id)?.sharp === "soft";
 }
 
+/** The tags a frame among the best of a shoot can carry, the ones taken first. */
+const TOP_ORDER: Pick[] = ["best", "second", "spare"];
+
+/**
+ * How good a frame is next to any other of the shoot, 0 to 2: 1 for being
+ * sharp on every look, then half for how far its worst look reads above
+ * the blurred line (full at two and a half times the way to the soft line,
+ * where the judge's chances end) and half for the detector's score.
+ * A first cut, set by reasoning and not on labels: the person's stars are
+ * what it should be tuned on.
+ */
+export function standing(photo: Photo): number {
+  const worst = worstLook(photo);
+  const sure = worst?.sharp === "sharp" ? 1 : 0;
+  const span = worst ? 2.5 * (worst.lines.soft - worst.lines.blurred) : 0;
+  const share = worst && span > 0 ? Math.min(1, Math.max(0, (worst.value - worst.lines.blurred) / span)) : 0;
+  return sure + share / 2 + (photo.subject?.score ?? 0) / 200;
+}
+
+/**
+ * The `count` best frames of `photos`, best first: the frames tagged best
+ * by how good they are (`standing`), then the second ones, then the spares,
+ * so every burst gives its best before any gives a twin. Never a frame
+ * tagged to drop or rejected by hand; fewer than `count` when there are
+ * not that many.
+ */
+export function topFrames(photos: Photo[], picks: Map<string, Suggestion>, count: number): Set<string> {
+  const ranked = photos
+    .map((photo, taken) => ({ photo, taken, order: TOP_ORDER.indexOf(picks.get(photo.id)?.pick ?? "drop") }))
+    .filter(({ photo, order }) => order >= 0 && photo.flag !== -1)
+    .map((entry) => ({ ...entry, standing: standing(entry.photo) }))
+    .sort((a, b) => a.order - b.order || b.standing - a.standing || a.taken - b.taken);
+  return new Set(ranked.slice(0, Math.max(0, Math.floor(count))).map((entry) => entry.photo.id));
+}
+
 export type PickCounts = Record<Pick | "blurred" | "unsure", number>;
 
 export function pickCounts(photos: Photo[], picks: Map<string, Suggestion>): PickCounts {

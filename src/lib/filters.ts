@@ -1,7 +1,7 @@
 import type { Photo } from "../api";
 import type { ColorLabel } from "./marks";
 import { suggestionStands } from "./sharpness";
-import { blurredDrop, pickOf, suggestions, unsureKeep, type Pick, type Suggestion } from "./suggest";
+import { blurredDrop, pickOf, suggestions, topFrames, unsureKeep, type Pick, type Suggestion } from "./suggest";
 
 export type FlagFilter = "all" | "unflagged" | "kept" | "rejected";
 export type ShutterFilter = "all" | "fast" | "mid" | "slow";
@@ -30,6 +30,11 @@ export interface Filters {
   pick: PickFilter;
   /** A photo of the collection to show (cars that look alike); null for every photo. */
   collection: string | null;
+  /**
+   * Show only this many of the best frames among what the other filters
+   * show (`suggest.topFrames`); null for all of them.
+   */
+  top: number | null;
   order: Order;
   /** Show one frame per burst. */
   stack: boolean;
@@ -46,6 +51,7 @@ export const defaultFilters: Filters = {
   quality: "all",
   pick: "all",
   collection: null,
+  top: null,
   order: "time",
   stack: false
 };
@@ -126,7 +132,30 @@ export const isFiltering = (filters: Filters) =>
   filters.iso !== "all" ||
   filters.quality !== "all" ||
   filters.pick !== "all" ||
-  filters.collection !== null;
+  filters.collection !== null ||
+  filters.top !== null;
+
+/**
+ * The photos the filters show, each with its frame number in the shoot:
+ * those every filter lets through, and of them the best `filters.top`.
+ */
+function passing(
+  photos: Photo[],
+  filters: Filters,
+  picks: Map<string, Suggestion>,
+  within: ReadonlySet<string> | null
+): Array<{ photo: Photo; frame: number }> {
+  const shown = photos
+    .map((photo, frame) => ({ photo, frame }))
+    .filter(({ photo }) => matches(photo, filters, picks, within));
+  if (filters.top === null) return shown;
+  const top = topFrames(
+    shown.map(({ photo }) => photo),
+    picks,
+    filters.top
+  );
+  return shown.filter(({ photo }) => top.has(photo.id));
+}
 
 /** A photo as shown: its frame number in the shoot and, when stacked, how many frames it stands for. */
 export interface VisibleItem {
@@ -177,9 +206,7 @@ export function visibleItems(
   picks: Map<string, Suggestion> = suggestions(photos),
   within: ReadonlySet<string> | null = null
 ): VisibleItem[] {
-  const shown = photos
-    .map((photo, frame) => ({ photo, frame }))
-    .filter(({ photo }) => matches(photo, filters, picks, within));
+  const shown = passing(photos, filters, picks, within);
   if (!filters.stack) return sortBySharpness(shown.map((item) => ({ ...item, stack: 0 })), filters.order);
   const items: VisibleItem[] = [];
   let group: Array<{ photo: Photo; frame: number }> = [];
@@ -208,7 +235,26 @@ export function framesShown(
   picks: Map<string, Suggestion> = suggestions(photos),
   within: ReadonlySet<string> | null = null
 ): string[] {
-  return photos.filter((photo) => matches(photo, filters, picks, within)).map((photo) => photo.id);
+  return passing(photos, filters, picks, within).map(({ photo }) => photo.id);
+}
+
+/**
+ * The frames to compare `photo` with: those of its burst the filters show,
+ * or, when that leaves fewer than two (only the best frames are shown, say),
+ * the whole burst. In capture order.
+ */
+export function burstMates(
+  photos: Photo[],
+  photo: Photo,
+  filters: Filters,
+  picks: Map<string, Suggestion> = suggestions(photos),
+  within: ReadonlySet<string> | null = null
+): string[] {
+  const burst = photos.filter((item) => item.burst === photo.burst);
+  const shown = passing(photos, filters, picks, within)
+    .filter((item) => item.photo.burst === photo.burst)
+    .map((item) => item.photo);
+  return (shown.length >= 2 ? shown : burst).map((item) => item.id);
 }
 
 export interface FlagCounts {

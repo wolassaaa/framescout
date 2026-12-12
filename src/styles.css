@@ -1561,6 +1561,33 @@ kbd {
   text-overflow: ellipsis;
 }
 
+.top-pick {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--paper-dim);
+  font-size: 12px;
+}
+
+.top-pick input {
+  width: 52px;
+  padding: 4px 6px;
+  border: 1px solid var(--rule);
+  border-radius: 6px;
+  background: var(--carbon-0);
+  color: var(--paper);
+  font-size: 12px;
+  text-align: center;
+  appearance: textfield;
+}
+
+.top-pick input::-webkit-inner-spin-button,
+.top-pick input::-webkit-outer-spin-button {
+  appearance: none;
+  margin: 0;
+}
+
+.top-pick input:focus-visible,
 .filterbar select:focus-visible {
   outline: 2px solid var(--pencil);
   outline-offset: 1px;

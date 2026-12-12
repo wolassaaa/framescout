@@ -78,6 +78,29 @@ export function FilterBar(props: FilterBarProps) {
         </div>
       )}
 
+      {props.picks.best + props.picks.second + props.picks.spare > 0 && (
+        <label className="top-pick" title={t.filters.topTitle}>
+          {t.filters.topBefore}
+          <input
+            type="number"
+            min={1}
+            inputMode="numeric"
+            className="mono"
+            placeholder={t.filters.topAll}
+            value={filters.top ?? ""}
+            onChange={(event) => {
+              const count = Math.floor(Number(event.target.value));
+              set("top", event.target.value !== "" && count >= 1 ? count : null);
+            }}
+            onKeyDown={(event) => {
+              // Enter or Escape hands the keys back to the photos.
+              if (event.key === "Enter" || event.key === "Escape") event.currentTarget.blur();
+            }}
+          />
+          {t.filters.topAfter}
+        </label>
+      )}
+
       {props.collections > 0 && (
         <button
           className={`flag-tab collections-toggle${filters.collection ? " is-on" : ""}`}

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Photo, Score } from "../api";
-import { defaultFilters, framesShown, openingFilters, visibleItems } from "./filters";
-import { pickCounts, pickOf, suggestions } from "./suggest";
+import { burstMates, defaultFilters, framesShown, openingFilters, visibleItems } from "./filters";
+import { pickCounts, pickOf, suggestions, topFrames } from "./suggest";
 
 let serial = 0;
 const photo = (patch: Partial<Photo> = {}): Photo => ({
@@ -128,6 +128,41 @@ describe("suggestions", () => {
     expect(framesShown(frames, openingFilters, picks)).toEqual(frames.map((frame) => frame.id));
     expect(framesShown(frames, { ...openingFilters, pick: "drop" }, picks)).toEqual([]);
     expect(framesShown(frames, { ...openingFilters, pick: "spare" }, picks)).toEqual([frames[0].id, frames[2].id]);
+  });
+
+  it("picks the best frames of the shoot, one of each burst before a spare of any", () => {
+    const car = (sharp: number, index: number, size: number, patch: Partial<Photo> = {}) =>
+      photo({ burst: index, burstSize: size, subject: { ...subject(95), sharp, edge: 6 } as Photo["subject"], score: quick(500), ...patch });
+    // A burst of three good frames, a lone good frame, and a lone frame the judge cannot tell.
+    const frames = [car(0.8, 0, 3), car(0.75, 0, 3), car(0.7, 0, 3), car(0.6, 1, 1), car(0.4, 2, 1)];
+    const picks = suggestions(frames);
+    const top = (count: number, from = frames) => [...topFrames(from, picks, count)];
+    expect(top(1)).toEqual([frames[0].id]);
+    // Another burst's best comes before the first burst's spare, however good the spare.
+    expect(top(2)).toEqual([frames[0].id, frames[3].id]);
+    expect(top(3)).toEqual([frames[0].id, frames[3].id, frames[4].id]);
+    expect(top(4)).toEqual([frames[0].id, frames[3].id, frames[4].id, frames[1].id]);
+    // A frame rejected by hand is never among them, and asking for more than there is gives what there is.
+    const rejected = frames.map((frame, index) => (index === 0 ? { ...frame, flag: -1 as const } : frame));
+    expect(top(1, rejected)).toEqual([frames[3].id]);
+    expect(top(99)).toHaveLength(5);
+    // As a filter it takes the best of what the other filters show, in capture order.
+    const shown = (filters: Partial<typeof defaultFilters>) =>
+      visibleItems(frames, { ...defaultFilters, ...filters }, picks).map((item) => item.photo.id);
+    expect(shown({ top: 2 })).toEqual([frames[0].id, frames[3].id]);
+    expect(shown({ top: 1, pick: "spare" })).toEqual([frames[1].id]);
+    expect(framesShown(frames, { ...defaultFilters, top: 2 }, picks)).toEqual([frames[0].id, frames[3].id]);
+  });
+
+  it("compares a frame with its whole burst when the filter leaves it alone", () => {
+    const frames = [...burst([90, 80, 70], 0), ...burst([85, 60], 1)];
+    const picks = suggestions(frames);
+    const first = frames.slice(0, 3).map((frame) => frame.id);
+    // Only the best frames are shown: the burst behind one of them is still one key away.
+    expect(burstMates(frames, frames[0], { ...defaultFilters, pick: "best" }, picks)).toEqual(first);
+    // Two or more of the burst pass the filter: those are what is compared.
+    expect(burstMates(frames, frames[1], { ...defaultFilters, pick: "drop" }, picks)).toEqual(first.slice(1));
+    expect(burstMates(frames, frames[0], defaultFilters, picks)).toEqual(first);
   });
 
   it("filters the shoot down to one tag, and rejecting keeps a frame there", () => {

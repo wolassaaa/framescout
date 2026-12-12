@@ -31,12 +31,12 @@ import { Loupe } from "./components/Loupe";
 import {
   collectionOf,
   defaultFilters,
+  burstMates,
   framesShown,
   openingFilters,
   distinct,
   flagCounts,
   isFiltering,
-  matches,
   qualityCounts,
   visibleItems,
   type Filters
@@ -687,10 +687,7 @@ export function App() {
       ids = photos.filter((item) => selection.has(item.id)).map((item) => item.id);
       label = t.compare.selected(ids.length);
     } else {
-      const unstacked = { ...filters, stack: false };
-      ids = photos
-        .filter((item) => item.burst === photo.burst && matches(item, unstacked, picks, within))
-        .map((item) => item.id);
+      ids = burstMates(photos, photo, filters, picks, within);
       label = t.compare.burst(ids.length);
     }
     if (ids.length < 2) {
