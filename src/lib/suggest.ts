@@ -98,35 +98,58 @@ export function unsureKeep(photo: Photo, picks: Map<string, Suggestion>): boolea
 const TOP_ORDER: Pick[] = ["best", "second", "spare"];
 
 /**
- * How good a frame is next to any other of the shoot, 0 to 2: 1 for being
- * sharp on every look, then half for how far its worst look reads above
- * the blurred line (full at two and a half times the way to the soft line,
- * where the judge's chances end) and half for the detector's score.
+ * How good a frame is next to another of its kind, 0 to 2: 1 for being
+ * sharp on every look, then half for how far its worst look reads above the
+ * blurred line (a half of that at the soft line, and never quite all of it,
+ * so two sharp frames do not tie) and half for the detector's score.
+ * Not for comparing a car with a person: their looks read on other scales.
+ * A car neither the judge nor its body edges have a reading for (too small)
+ * gets the score alone: its AF points may be sharp on the fence beside it.
  * A first cut, set by reasoning and not on labels: the person's stars are
  * what it should be tuned on.
  */
 export function standing(photo: Photo): number {
-  const worst = worstLook(photo);
+  const subject = photo.subject;
+  const unseen = subject?.category === "car" && subject.sharp == null && subject.edge == null;
+  const worst = unseen ? null : worstLook(photo);
   const sure = worst?.sharp === "sharp" ? 1 : 0;
-  const span = worst ? 2.5 * (worst.lines.soft - worst.lines.blurred) : 0;
-  const share = worst && span > 0 ? Math.min(1, Math.max(0, (worst.value - worst.lines.blurred) / span)) : 0;
-  return sure + share / 2 + (photo.subject?.score ?? 0) / 200;
+  const span = worst ? worst.lines.soft - worst.lines.blurred : 0;
+  const above = worst && span > 0 ? Math.max(0, (worst.value - worst.lines.blurred) / span) : 0;
+  return sure + above / (1 + above) / 2 + (photo.subject?.score ?? 0) / 200;
 }
 
 /**
- * The `count` best frames of `photos`, best first: the frames tagged best
- * by how good they are (`standing`), then the second ones, then the spares,
- * so every burst gives its best before any gives a twin. Never a frame
- * tagged to drop or rejected by hand; fewer than `count` when there are
- * not that many.
+ * The `count` best frames of `photos`, best first: the frames tagged best,
+ * then the second ones, then the spares, so every burst gives its best
+ * before any gives a twin. Within a tag, frames with a subject (a car or
+ * people) come before views and crowds, and each kind is ranked among its
+ * own (`standing`): the best tenth of the cars stands with the best tenth
+ * of the people, so the frames taken are of each kind as the shoot is.
+ * Never a frame tagged to drop or rejected by hand; fewer than `count`
+ * when there are not that many.
  */
 export function topFrames(photos: Photo[], picks: Map<string, Suggestion>, count: number): Set<string> {
-  const ranked = photos
+  const entries = photos
     .map((photo, taken) => ({ photo, taken, order: TOP_ORDER.indexOf(picks.get(photo.id)?.pick ?? "drop") }))
     .filter(({ photo, order }) => order >= 0 && photo.flag !== -1)
-    .map((entry) => ({ ...entry, standing: standing(entry.photo) }))
-    .sort((a, b) => a.order - b.order || b.standing - a.standing || a.taken - b.taken);
-  return new Set(ranked.slice(0, Math.max(0, Math.floor(count))).map((entry) => entry.photo.id));
+    .map((entry) => {
+      const kind = entry.photo.subject?.category ?? "none";
+      return { ...entry, kind, aside: SUBJECTS.has(kind) ? 0 : 1, standing: standing(entry.photo), place: 0 };
+    });
+  // Where each frame stands among those of its tag and kind, 0 for the best to just under 1.
+  const groups = new Map<string, typeof entries>();
+  for (const entry of entries) {
+    const key = `${entry.order}/${entry.kind}`;
+    groups.set(key, [...(groups.get(key) ?? []), entry]);
+  }
+  for (const group of groups.values()) {
+    group.sort((a, b) => b.standing - a.standing || a.taken - b.taken);
+    group.forEach((entry, index) => (entry.place = index / group.length));
+  }
+  entries.sort(
+    (a, b) => a.order - b.order || a.aside - b.aside || a.place - b.place || b.standing - a.standing || a.taken - b.taken
+  );
+  return new Set(entries.slice(0, Math.max(0, Math.floor(count))).map((entry) => entry.photo.id));
 }
 
 export type PickCounts = Record<Pick | "blurred" | "unsure", number>;

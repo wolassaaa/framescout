@@ -146,6 +146,24 @@ describe("suggestions", () => {
     const rejected = frames.map((frame, index) => (index === 0 ? { ...frame, flag: -1 as const } : frame));
     expect(top(1, rejected)).toEqual([frames[3].id]);
     expect(top(99)).toHaveLength(5);
+    // A sharp view with nothing in it comes after a sharp car, whatever its score;
+    // and of two sharp cars the one the judge is surer of comes first, however sure it is of both.
+    const view = photo({ burst: 7, subject: { ...subject(100), category: "scene" } as Photo["subject"], score: { ...quick(900), focusEdge: 9 } as Score });
+    const [surer, sure] = [car(0.99, 8, 1), car(0.9, 9, 1)];
+    const mixed = [view, sure, surer];
+    expect([...topFrames(mixed, suggestions(mixed), 3)]).toEqual([surer.id, sure.id, view.id]);
+    // People read far above their lines and cars cannot: each kind is ranked among its own,
+    // so the best two of two cars and two people are the best car and the best person.
+    const person = (edge: number, index: number) =>
+      photo({ burst: index, subject: { ...subject(100), category: "people" } as Photo["subject"], score: { ...quick(900), focusEdge: edge } as Score });
+    const kinds = [person(20, 10), person(15, 11), car(0.7, 12, 1), car(0.6, 13, 1)];
+    expect(new Set(topFrames(kinds, suggestions(kinds), 2))).toEqual(new Set([kinds[0].id, kinds[2].id]));
+    // A car too small for the judge is sharp only where the camera focused, which may not be the car:
+    // it comes after a car the judge has seen, however high its AF points read.
+    const unseen = photo({ burst: 20, subject: subject(100), score: { ...quick(900), focusEdge: 9 } as Score });
+    const seen = car(0.6, 21, 1);
+    const cars = [unseen, seen];
+    expect([...topFrames(cars, suggestions(cars), 2)]).toEqual([seen.id, unseen.id]);
     // As a filter it takes the best of what the other filters show, in capture order.
     const shown = (filters: Partial<typeof defaultFilters>) =>
       visibleItems(frames, { ...defaultFilters, ...filters }, picks).map((item) => item.photo.id);
