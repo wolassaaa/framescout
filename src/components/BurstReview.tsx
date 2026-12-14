@@ -1,9 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { fileUrl, type Photo } from "../api";
 import {
+  burstHolding,
   burstsOf,
   confirmBurst,
   decided,
+  enterAction,
+  moveLine,
   opened,
   outcome,
   reviewAction,
@@ -23,6 +26,8 @@ interface BurstReviewProps {
   photos: Photo[];
   /** The review opens on this photo's burst. */
   startAt: string | null;
+  /** Each car photo's collection (`triage.carGroups`): tells a burst of several cars. Empty until worked out. */
+  groups: ReadonlyMap<string, string>;
   /** False while a dialog is in front of the review: no key reaches it then. */
   active: boolean;
   previews: Map<string, string>;
@@ -31,7 +36,8 @@ interface BurstReviewProps {
   onWant: (photoIds: string[]) => void;
   /** Stores a burst's marks as one change, so one undo takes it back. */
   onCommit: (changes: MarkChange[]) => void;
-  onUndo: () => void;
+  /** Undoes the last change; returns the photos it put back, or null when there was none. */
+  onUndo: () => string[] | null;
   onNotice: (message: string) => void;
   /** Back to the sheet, on this photo. */
   onClose: (photoId: string | null) => void;
@@ -73,6 +79,7 @@ function looksOf(photo: Photo): string {
 export function BurstReview({
   photos,
   startAt,
+  groups,
   active,
   previews,
   isReady,
@@ -102,6 +109,8 @@ export function BurstReview({
   if (review !== held) setHeld(review);
   const [focusId, setFocusId] = useState<string | null>(startAt);
   const [mode, setMode] = useState<PictureMode>("subject");
+  /** The burst whose first Enter warned that it would be rejected whole (`enterAction`). */
+  const [warned, setWarned] = useState<string | null>(null);
 
   const { keep } = review;
   const ranking = useMemo(() => rankBurst(burst), [burst]);
@@ -123,8 +132,10 @@ export function BurstReview({
     setIndex(to);
     setFocusId(null);
     setMode("subject");
+    setWarned(null);
     return true;
   };
+  const warning = warned === review.key && kept === 0;
 
   // The frame on show first, then the rest of this burst and the start of the next.
   const wanted = [shown, ...order, ...(bursts[at + 1] ?? []).slice(0, 3)]
@@ -144,19 +155,23 @@ export function BurstReview({
     const decide = (way: Manual | null) => {
       if (shown) setHeld({ ...review, touched: new Map(review.touched).set(shown.id, way) });
     };
-    /** One more or one fewer kept; the frame at the line follows the line again. */
+    /** One more or one fewer kept (`moveLine`): the frame at the line follows it, unless kept for its stars. */
     const move = (by: 1 | -1) => {
-      const next = Math.min(order.length, Math.max(0, keep + by));
-      if (next === keep) return;
-      const crossed = order[by > 0 ? keep : keep - 1];
-      const touched = crossed && manual.has(crossed.id) ? new Map(review.touched).set(crossed.id, null) : review.touched;
-      setHeld({ ...review, keep: next, touched });
+      const moved = moveLine(order, keep, review.touched, by);
+      if (moved) setHeld({ ...review, ...moved });
     };
     switch (action) {
-      case "undo":
-        onUndo();
+      case "undo": {
+        // Back to the burst the undo took back, not left on the one after it.
+        const back = burstHolding(bursts, onUndo() ?? []);
+        if (back >= 0 && back !== at) go(back);
         break;
+      }
       case "confirm":
+        if (enterAction(burst, kept, warned === review.key) === "warn") {
+          setWarned(review.key);
+          break;
+        }
         // Counted before the marks land: only a burst nothing was marked in counts.
         recordReview(burst, review, order, keep, manual);
         onCommit(confirmBurst(order, keep, manual));
@@ -231,7 +246,7 @@ export function BurstReview({
   }
   const reasons = shown.subject ? costliest(shown.subject) : [];
   // Judged as if nothing were marked, so the reason stays while the burst is reviewed.
-  const judged = triage(burst, false);
+  const judged = triage(burst, false, groups);
   const doubt = judged.clear ? null : judged.why === "weak" ? t.review.doubt.weak(GOOD_SCORE) : t.review.doubt[judged.why];
 
   return (
@@ -242,6 +257,11 @@ export function BurstReview({
         <span className="review-keeping">{order.length > 1 ? t.review.keeping(order.length, kept) : t.review.single(kept > 0)}</span>
         <span className="faint">{t.review.by(review.measures.map((measure) => t.measures[measure]))}</span>
         {burst.length > 1 && <span className={doubt ? "review-doubt" : "faint"}>{doubt ?? t.review.clear}</span>}
+        {warning && (
+          <strong className="review-warning" role="alert">
+            {t.review.wholeBurst(order.length)}
+          </strong>
+        )}
       </header>
       <div className="review-body">
         <div className="review-stage">

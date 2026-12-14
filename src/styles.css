@@ -1288,6 +1288,15 @@ input:focus-visible {
   color: var(--caution);
 }
 
+/* The first Enter on a burst that would be rejected whole: says so, and asks for a second. */
+.review-warning {
+  padding: 2px 10px;
+  border: 1px solid var(--caution);
+  border-radius: 4px;
+  color: var(--caution);
+  font-weight: 600;
+}
+
 /* Key legend */
 .keys {
   display: flex;
@@ -1963,11 +1972,25 @@ kbd {
   font-size: 12px;
 }
 
+/*
+ * The selection count, the shown count and the two toggles stay at the right
+ * edge when the bar is wider than the window: the bar scrolls under them, so
+ * "已选 N 张" is always in sight while a selection waits for a key.
+ */
 .filterbar-end {
+  position: sticky;
+  right: 0;
+  z-index: 1;
   margin-left: auto;
+  /* Over the bar's own right padding, so it sits where it did and covers what scrolls under it. */
+  margin-right: -20px;
+  padding: 0 20px 0 18px;
+  align-self: stretch;
   display: flex;
   align-items: center;
   gap: 16px;
+  background: var(--carbon-1);
+  box-shadow: -14px 0 12px -6px var(--carbon-1);
 }
 
 .selection-chip {

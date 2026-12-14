@@ -1,6 +1,6 @@
-import type { Photo } from "../api";
+import type { Collection, Photo } from "../api";
 import { burstsOf, confirmBurst, keepFor, opened, outcome, type Manual, type Opened } from "./burstReview";
-import type { MarkChange } from "./marks";
+import { spareHandPicked, type MarkChange } from "./marks";
 import { measuresOf, shareOfBest, howSharp } from "./rank";
 
 /**
@@ -11,8 +11,11 @@ import { measuresOf, shareOfBest, howSharp } from "./rank";
  * The detector's scores bunch up near the top (on the G:\f1 library half
  * the frames score 95 or more, and half the bursts tie at the keep line),
  * so a burst cannot be called clear by how far its best frame leads. It is
- * clear when the frames it keeps are good pictures of one subject: the
- * frames it rejects score no higher, so at worst a near-twin goes.
+ * clear when the frames it keeps are good pictures of one subject and the
+ * frames it rejects score no higher. That does not make every reject a
+ * near-twin: the detector does not see a head in front of the car, so an
+ * unblocked frame can go while a blocked one stays. Rejects are sampled
+ * before the holding folder is emptied (examples/audit_holding.rs).
  */
 
 /** A kept frame under this score makes its burst uncertain. */
@@ -26,6 +29,7 @@ export const CALIBRATION_RATE = 0.8;
 
 export type Doubt =
   | "unscored"
+  | "severalCars"
   | "noSubject"
   | "weak"
   | "mixed"
@@ -47,12 +51,45 @@ export type Triage = { clear: true } | { clear: false; why: Doubt };
 const SUBJECTS = new Set(["car", "people"]);
 
 /**
+ * Each car photo's collection, named by the collection's cover, from the
+ * shoot's collections (cars grouped by what they look like). Empty until
+ * they are worked out.
+ */
+export function carGroups(collections: ReadonlyArray<Pick<Collection, "cover" | "photos">>): Map<string, string> {
+  const groups = new Map<string, string>();
+  for (const collection of collections) for (const id of collection.photos) groups.set(id, collection.cover);
+  return groups;
+}
+
+/** Frames of a burst one collection must hold to count as a car of its own: one alone may be the grouping's noise. */
+export const CAR_FRAMES = 2;
+
+/**
+ * Whether a burst shows more than one car: its car frames fall into two or
+ * more collections, each holding at least `CAR_FRAMES` of them. A burst is
+ * one press of the shutter, not one car: a pack through a corner keeps
+ * frames of one car and would reject the others as near-twins of it.
+ * False without collections, as before they existed.
+ */
+export function severalCars(burst: Photo[], groups: ReadonlyMap<string, string>): boolean {
+  if (!groups.size) return false;
+  const frames = new Map<string, number>();
+  for (const photo of burst) {
+    const group = photo.subject?.category === "car" ? groups.get(photo.id) : undefined;
+    if (group !== undefined) frames.set(group, (frames.get(group) ?? 0) + 1);
+  }
+  return [...frames.values()].filter((count) => count >= CAR_FRAMES).length >= 2;
+}
+
+/**
  * Whether a burst's proposal can be confirmed with the clear ones, or why
  * not. `marks` false judges the burst as if nothing were marked yet.
+ * `groups` (`carGroups`) tells a burst of several cars, which is never clear.
  */
-export function triage(burst: Photo[], marks = true): Triage {
+export function triage(burst: Photo[], marks = true, groups: ReadonlyMap<string, string> = new Map()): Triage {
   if (burst.length === 0 || !burst.every((photo) => photo.subject)) return { clear: false, why: "unscored" };
   if (marks && burst.some((photo) => photo.flag !== 0)) return { clear: false, why: "touched" };
+  if (severalCars(burst, groups)) return { clear: false, why: "severalCars" };
   const byId = new Map(burst.map((photo) => [photo.id, photo]));
   const shown = opened(burst);
   const order = shown.order.map((id) => byId.get(id)!);
@@ -138,20 +175,30 @@ export interface Sweep {
   kept: number;
   rejected: number;
   rejectedBytes: number;
+  /** Frames past the keep line that carry stars or a colour label: left as they are, not rejected. */
+  spared: number;
 }
 
 /**
  * The clear bursts that nobody has touched yet, and the marks confirming
  * them together would store: each keeps what it preselects and rejects the
- * rest. A burst whose key is in `held` stays out, for the review. Given
- * `only`, a burst whose signature is not in it is left out too: the sheet
- * confirms the bursts it showed, not ones that turned clear since. The
- * changes are one list, so one undo takes them all back.
+ * rest, except a frame given stars or a colour label, which is left as it
+ * is (`spareHandPicked`) for the review to settle. A burst whose key is in
+ * `held` stays out, for the review. Given `only`, a burst whose signature
+ * is not in it is left out too: the sheet confirms the bursts it showed,
+ * not ones that turned clear since. `groups` (`carGroups`) leaves out a
+ * burst of several cars. The changes are one list, so one undo takes them
+ * all back.
  */
-export function sweep(photos: Photo[], held: Set<string>, only?: Set<string>): Sweep {
-  const result: Sweep = { entries: [], bursts: 0, held: 0, changes: [], kept: 0, rejected: 0, rejectedBytes: 0 };
+export function sweep(
+  photos: Photo[],
+  held: Set<string>,
+  only?: Set<string>,
+  groups: ReadonlyMap<string, string> = new Map()
+): Sweep {
+  const result: Sweep = { entries: [], bursts: 0, held: 0, changes: [], kept: 0, rejected: 0, rejectedBytes: 0, spared: 0 };
   for (const burst of burstsOf(photos)) {
-    if (!triage(burst).clear) continue;
+    if (!triage(burst, true, groups).clear) continue;
     const signature = burst.map((photo) => photo.id).join("|");
     if (only && !only.has(signature)) continue;
     const asOpened = opened(burst);
@@ -165,9 +212,15 @@ export function sweep(photos: Photo[], held: Set<string>, only?: Set<string>): S
       continue;
     }
     result.bursts += 1;
-    result.changes.push(...confirmBurst(order, asOpened.keep, new Map()));
+    const { changes, spared } = spareHandPicked(confirmBurst(order, asOpened.keep, new Map()));
+    const left = new Set(spared.map((change) => change.id));
+    result.changes.push(...changes);
     result.kept += asOpened.keep;
     for (const photo of order.slice(asOpened.keep)) {
+      if (left.has(photo.id)) {
+        result.spared += 1;
+        continue;
+      }
       result.rejected += 1;
       result.rejectedBytes += photo.fileSize;
     }
@@ -176,14 +229,13 @@ export function sweep(photos: Photo[], held: Set<string>, only?: Set<string>): S
 }
 
 /** How many bursts would be clear if nothing were marked yet. */
-export function clearBursts(photos: Photo[]): number {
-  return burstsOf(photos).filter((burst) => triage(burst, false).clear).length;
+export function clearBursts(photos: Photo[], groups: ReadonlyMap<string, string> = new Map()): number {
+  return burstsOf(photos).filter((burst) => triage(burst, false, groups).clear).length;
 }
 
 export type SweepAction = "confirm" | "left" | "right" | "up" | "down" | "hold" | "enlarge" | "escape" | "undo";
 
 const SWEEP_KEYS: Record<string, SweepAction> = {
-  enter: "confirm",
   arrowleft: "left",
   arrowright: "right",
   arrowup: "up",
@@ -194,16 +246,24 @@ const SWEEP_KEYS: Record<string, SweepAction> = {
   escape: "escape"
 };
 
-/** What a key does on the sheet of clear bursts, or null. A held-down Enter confirms once. */
+/**
+ * What a key does on the sheet of clear bursts, or null. Confirming every
+ * burst on it takes Ctrl+Enter, as finishing and export do: a plain Enter
+ * confirms one burst in the review, and after a hundred of those it must
+ * not confirm thousands here. A held-down Ctrl+Enter confirms once.
+ */
 export function sweepAction(
   event: { key: string; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean; altKey: boolean; repeat: boolean },
   active: boolean
 ): SweepAction | null {
   if (!active || event.altKey) return null;
   const key = event.key.toLowerCase();
-  if (event.ctrlKey || event.metaKey) return key === "z" && !event.shiftKey ? "undo" : null;
-  const action = SWEEP_KEYS[key] ?? null;
-  return action === "confirm" && event.repeat ? null : action;
+  if (event.ctrlKey || event.metaKey) {
+    if (event.shiftKey) return null;
+    if (key === "z") return "undo";
+    return key === "enter" && !event.repeat ? "confirm" : null;
+  }
+  return SWEEP_KEYS[key] ?? null;
 }
 
 const REVIEWED_KEY = "framescout-sweep-reviewed";

@@ -1,5 +1,6 @@
 import type { Photo } from "../api";
 import type { ColorLabel } from "./marks";
+import { sharpLooks, WEAK_SUBJECT, worstLook } from "./rank";
 import { suggestionStands } from "./sharpness";
 import { blurredDrop, pickOf, suggestions, topFrames, unsureKeep, type Pick, type Suggestion } from "./suggest";
 
@@ -14,7 +15,7 @@ export type IsoFilter = "all" | "low" | "mid" | "high";
  */
 export type PickFilter = "all" | Pick | "blurred" | "unsure";
 export type QualityFilter = "all" | "hide-reject" | "review" | "reject";
-/** Capture order, or by the sharpness of the sharpest part of the frame. */
+/** Capture order, or by how sharp each frame reads, least or most sharp first. */
 export type Order = "time" | "soft-first" | "sharp-first";
 
 export interface Filters {
@@ -187,18 +188,59 @@ function stackCover(members: Array<{ photo: Photo; frame: number }>, picks: Map<
   return best;
 }
 
-/** Unmeasured photos go last in either sharpness order. */
+/**
+ * Where a frame sorts by sharpness, least sharp first; null when nothing
+ * has measured it.
+ *
+ * First its tier, as the review ranks a burst (`rank.rankKeys`): blurred,
+ * then a weak subject, then soft or doubtful, then sharp, by the worst its
+ * looks read (`rank.howSharp`). A frame no look reads (no AF point, no car
+ * for the judge, no detector yet) is placed by what the quick pass says of
+ * its sharpness instead: nothing sharp (a reject, or a pan it spared) with
+ * the blurred, soft or smeared with the soft. A frame it questions for the
+ * exposure alone is not soft for that.
+ *
+ * Then a reading that holds across bursts, never a share of the burst's
+ * best (the best of a burst of poor frames is not a good frame): where the
+ * judge's chance on a car, else the worst edge measure, lies between that
+ * look's own blurred and soft lines, so a car and a face read on one scale.
+ * A frame only the quick pass has read goes by its sharpest part, on a
+ * scale of its own, so in a tier those frames sort apart from the others.
+ */
+function sharpnessKey(photo: Photo): [tier: number, scale: number, reading: number] | null {
+  const looks = sharpLooks(photo);
+  const worst = worstLook(photo);
+  if (!worst && !photo.score) return null;
+  const reasons = photo.score?.reasons ?? [];
+  const blurred = worst ? worst.sharp === "blurred" : photo.score?.verdict === "reject" || reasons.includes("blurry");
+  const soft = worst ? worst.sharp === "soft" : reasons.includes("soft") || reasons.includes("smeared");
+  const weak = !!photo.subject && photo.subject.score < WEAK_SUBJECT;
+  const tier = blurred ? 0 : weak ? 1 : soft ? 2 : 3;
+  if (!worst) return [tier, 0, photo.score!.sharpness];
+  const read = looks.find((look) => look.look === "judge") ?? worst;
+  return [tier, 1, (read.value - read.lines.blurred) / (read.lines.soft - read.lines.blurred)];
+}
+
+/**
+ * Ordered by how sharp each frame reads (`sharpnessKey`). Not by the
+ * sharpest part of the frame alone, which counts texture and is often the
+ * background: a car the judge reads blurred sorts with the blurred ones
+ * however busy the fence behind it. Unmeasured photos go last in either
+ * order; equals stay in the order they were taken.
+ */
 function sortBySharpness(items: VisibleItem[], order: Order): VisibleItem[] {
   if (order === "time") return items;
+  const keys = new Map(items.map((item) => [item.photo.id, sharpnessKey(item.photo)]));
   const direction = order === "soft-first" ? 1 : -1;
   return [...items].sort((a, b) => {
-    const left = a.photo.score?.sharpness;
-    const right = b.photo.score?.sharpness;
-    if (left === undefined || right === undefined) {
-      if (left !== right) return left === undefined ? 1 : -1;
+    const left = keys.get(a.photo.id);
+    const right = keys.get(b.photo.id);
+    if (!left || !right) {
+      if (left !== right) return left ? -1 : 1;
       return a.frame - b.frame;
     }
-    return (left - right) * direction || a.frame - b.frame;
+    const by = left.findIndex((part, index) => part !== right[index]);
+    return by >= 0 ? (left[by] - right[by]) * direction : a.frame - b.frame;
   });
 }
 
@@ -223,7 +265,10 @@ export function visibleItems(
   }
   const open = (photo: Photo) => photo.burst === opened;
   if (!filters.stack)
-    return sortBySharpness(shown.map((item) => ({ ...item, stack: 0, open: open(item.photo) })), filters.order);
+    return sortBySharpness(
+      shown.map((item) => ({ ...item, stack: 0, open: open(item.photo) })),
+      filters.order
+    );
   const items: VisibleItem[] = [];
   let group: Array<{ photo: Photo; frame: number }> = [];
   const flush = () => {

@@ -101,13 +101,13 @@ export const t = {
     anyLens: "所有镜头",
     shutter: { all: "所有快门", fast: "高速 ≤1/1000", mid: "1/1000–1/250", slow: "慢门 >1/250（追焦）" },
     iso: { all: "所有 ISO", low: "ISO ≤400", mid: "ISO 400–1600", high: "ISO >1600" },
+    // No counts on these: the one count of frames to drop is the ranking's tab (`pick.drop`).
     quality: {
       all: "清晰度：全部",
       "hide-reject": "隐藏建议淘汰的",
       review: "只看存疑的",
       reject: "只看建议淘汰的"
     },
-    qualityCount: (count: number) => ` (${count.toLocaleString()})`,
     pickTitle: "按评分给每张打的建议标签。只是建议：筛出来后按 P / X 才算数，Ctrl+A 可全选当前看到的。带“？”的是建议留、但清不清楚拿不准的（偏软，或模型分不清），“其中拿不准”把它们筛出来给你看一眼。“备选”本身清楚、主体完好，只是同组已经留了更好的：不算在“建议淘汰”里，要不要一起淘汰由你定。",
     pick: {
       all: "建议：全部",
@@ -163,7 +163,11 @@ export const t = {
   } as Record<string, string>,
   nothingToUndo: "没有可撤销的操作",
   nothingToRedo: "没有可重做的操作",
-  marked: (count: number, what: string) => `${count.toLocaleString()} 张：${what}`,
+  markedCover: (fileName: string, what: string, stack: number) =>
+    `${fileName}：${what}（只标了封面这一张，这组另外 ${(stack - 1).toLocaleString()} 张没动）`,
+  marked: (count: number, what: string, spared = 0) =>
+    `${count.toLocaleString()} 张：${what}` +
+    (spared > 0 ? `。另有 ${spared.toLocaleString()} 张打了星或色标，没有淘汰，要淘汰就单张按 X` : ""),
   compare: {
     title: "比较",
     needMore: "这张不在连拍里。先用 Ctrl/Shift 点选 2 张以上再比较。",
@@ -431,6 +435,7 @@ export const t = {
     },
     doubt: {
       unscored: "拿不准：检测模型还没看完这组",
+      severalCars: "拿不准：这组里不止一辆车，看看每辆车是不是都留了一张",
       noSubject: "拿不准：最好的一张里没找到车或人",
       weak: (score: number) => `拿不准：要留的有一张低于 ${score} 分`,
       mixed: "拿不准：要留的几张主体不一样",
@@ -440,21 +445,27 @@ export const t = {
       soft: "拿不准：要留的有一张偏软，或者模型分不清它清不清楚",
       touched: "这组里有手动定过的照片"
     },
-    clear: "明确：要留的几张都是好照片"
+    clear: "明确：要留的几张都是好照片",
+    wholeBurst: (size: number) =>
+      `再按一次 Enter，这组 ${size.toLocaleString()} 张会全部淘汰。想留一张就先按 ] 或 P。`
   },
   sweep: {
     title: "明确的组一起看",
     summary: (bursts: number, kept: number, rejected: number, bytes: string) =>
       `${bursts.toLocaleString()} 组明确：留 ${kept.toLocaleString()} 张，淘汰 ${rejected.toLocaleString()} 张（JPEG ${bytes}，RAW 另算）`,
     held: (count: number) => `你挑出 ${count.toLocaleString()} 组留到逐组看`,
-    hint: "这里只显示每组要留的照片。看到不该留的，按 X 把那一组挑出来逐组看；其余按 Enter 一起确认。",
+    hint: "这里只显示每组要留的照片。看到不该留的，按 X 把那一组挑出来逐组看；其余按 Ctrl+Enter 一起确认。",
+    spared: (count: number) => `${count.toLocaleString()} 张打了星或色标的不淘汰，留着没动`,
     locked: (need: number, done: number, unchanged: number) =>
       `先在按组筛里逐组确认 ${need.toLocaleString()} 组明确的组（各个拍摄合起来算），看预选靠不靠得住。现在确认了 ${done.toLocaleString()} 组，其中 ${unchanged.toLocaleString()} 组没改动。`,
     lockedRate: (rate: number) => `没改动的要占八成以上才放开，现在是 ${Math.round(rate * 100)}%。`,
     lockedBack: "按 Esc 回去继续逐组看。",
     nothing: "没有还没定的明确组了。剩下的组按 Esc 回去逐组看。",
     none: "这个拍摄里没有明确的组：每组都有要留的照片低于门槛，或者检测模型还没看完。按 Esc 回去逐组看。",
-    done: (bursts: number) => `已确认 ${bursts.toLocaleString()} 组明确的组。Ctrl+Z 一次全部撤回。`,
+    done: (bursts: number, spared: number) =>
+      `已确认 ${bursts.toLocaleString()} 组明确的组。` +
+      (spared > 0 ? `${spared.toLocaleString()} 张打了星或色标的没有淘汰。` : "") +
+      "Ctrl+Z 一次全部撤回。",
     groupOf: (kept: number, size: number) => `留 ${kept}/${size}`,
     heldTag: "逐组看",
     calibrated: (decided: number, unchanged: number) =>
@@ -487,7 +498,9 @@ export const t = {
     hint: "分数只用来给一组连拍排先后，留哪张由你决定。",
     model: (name: string) => `检测模型：${name}`,
     progress: (done: number, total: number) => `分析主体 ${done.toLocaleString()} / ${total.toLocaleString()}`,
-    failed: (reason: string) => `检测模型没能启动，连拍先按清晰度排序。（${reason}）`
+    failed: (reason: string) => `检测模型没能启动，连拍先按清晰度排序。（${reason}）`,
+    judgeFailed: (reason: string) =>
+      `判糊模型没能加载，这次车的清晰度只按像素判断，栅栏后的糊车可能显示成清楚。重启 FrameScout 会再试一次，没判过的车到时补判。（${reason}）`
   },
   measures: { judge: "模型看车", focus: "对焦点清晰度", subject: "主体评分", sharpness: "最清晰处" },
   quality: {
@@ -502,8 +515,7 @@ export const t = {
     judgeWord: { blurred: "糊", soft: "模型分不清", sharp: "清楚" },
     noFocus: "相机没有记下合焦的对焦点（不是佳能，或没对上焦）",
     whole: "整幅",
-    sharpest: "本组连拍里最清晰的一张",
-    ofBest: (share: number) => `是本组最清晰那张的 ${share}%`,
+    sharpest: "本组连拍里排第一的一张（和按组筛、宫格的“最佳”一致）",
     verdict: { keep: "看起来清楚", review: "建议看一眼", reject: "建议淘汰" },
     reasons: {
       blurry: "画面里没有清楚的地方：可能失焦或手抖",

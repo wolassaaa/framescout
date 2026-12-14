@@ -136,6 +136,8 @@ export interface SubjectProgress {
   done: number;
   total: number;
   error: string | null;
+  /** Why the CLIP judge would not load, when its files are here and it would not. */
+  judgeError: string | null;
 }
 
 /** What the quick pass suggests. Only a suggestion: the flag is the decision. */

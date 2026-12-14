@@ -1,7 +1,19 @@
 import { describe, expect, it } from "vitest";
 import type { Photo, Subject } from "../api";
 import { opened } from "./burstReview";
-import { calibration, CALIBRATION_BURSTS, clearBursts, GOOD_SCORE, recordReview, reviewed, sweep, sweepAction, triage } from "./triage";
+import { t } from "../strings";
+import {
+  calibration,
+  CALIBRATION_BURSTS,
+  carGroups,
+  clearBursts,
+  GOOD_SCORE,
+  recordReview,
+  reviewed,
+  sweep,
+  sweepAction,
+  triage
+} from "./triage";
 
 const subject = (score: number, category: Subject["category"] = "car"): Subject => ({ category, score, box: null, parts: [] });
 
@@ -74,6 +86,40 @@ describe("telling clear bursts from uncertain ones", () => {
     expect(triage(burst([99, [GOOD_SCORE, "people"]]))).toEqual({ clear: false, why: "otherSubject" });
     // A weak frame of another subject, or a scene, does not count.
     expect(triage(burst([99, [GOOD_SCORE - 1, "people"], [99, "scene"]]))).toEqual({ clear: true });
+  });
+
+  it("is uncertain when its cars fall into two collections, and the sheet leaves it out", () => {
+    // Thirty frames, two different cars passing in turn: one collection each.
+    const frames = burst(Array.from({ length: 30 }, () => 95));
+    const red = frames.filter((_, index) => index % 2 === 0).map((frame) => frame.id);
+    const blue = frames.filter((_, index) => index % 2 === 1).map((frame) => frame.id);
+    const groups = carGroups([
+      { cover: red[0], photos: red },
+      { cover: blue[0], photos: blue }
+    ]);
+    expect(triage(frames, true, groups)).toEqual({ clear: false, why: "severalCars" });
+    // The review's title says why, in the words the person reads.
+    expect(triage(frames, false, groups)).toEqual({ clear: false, why: "severalCars" });
+    expect(t.review.doubt.severalCars).toContain("这组里不止一辆车");
+    expect(sweep(frames, new Set(), undefined, groups).entries).toEqual([]);
+    expect(clearBursts(frames, groups)).toBe(0);
+    // Before the collections are worked out it is judged as before.
+    expect(triage(frames)).toEqual({ clear: true });
+    expect(sweep(frames, new Set()).bursts).toBe(1);
+  });
+
+  it("takes one frame in another collection for the grouping's noise, not a second car", () => {
+    const frames = burst(Array.from({ length: 10 }, () => 95));
+    const groups = carGroups([
+      { cover: frames[0].id, photos: frames.slice(0, 9).map((frame) => frame.id) },
+      { cover: frames[9].id, photos: [frames[9].id, "elsewhere"] }
+    ]);
+    expect(triage(frames, true, groups)).toEqual({ clear: true });
+    const two = carGroups([
+      { cover: frames[0].id, photos: frames.slice(0, 8).map((frame) => frame.id) },
+      { cover: frames[8].id, photos: frames.slice(8).map((frame) => frame.id) }
+    ]);
+    expect(triage(frames, true, two)).toEqual({ clear: false, why: "severalCars" });
   });
 
   it("is uncertain once a frame has been marked by hand: the review is where that is settled", () => {
@@ -218,6 +264,21 @@ describe("confirming the clear bursts together", () => {
     expect(swept.entries.map((entry) => entry.held)).toEqual([false, true]);
   });
 
+  it("leaves a frame given stars or a colour as it is, and counts it", () => {
+    const starred = burst([90, 99, 95], 0);
+    starred[0].rating = 3;
+    const labelled = burst([99, 80], 1);
+    labelled[1].color = "red";
+    const swept = sweep([...starred, ...labelled], new Set());
+    expect(swept.bursts).toBe(2);
+    expect(swept.spared).toBe(2);
+    expect(swept.rejected).toBe(1);
+    expect(swept.rejectedBytes).toBe(1000);
+    const rejectedIds = swept.changes.filter((change) => change.after.flag === -1).map((change) => change.id);
+    expect(rejectedIds).toEqual([starred[2].id]);
+    expect(swept.changes.some((change) => change.id === starred[0].id || change.id === labelled[1].id)).toBe(false);
+  });
+
   it("confirms only the bursts that were on the sheet when it opened", () => {
     const first = burst([99, 90], 0);
     const later = burst([99, 90], 1);
@@ -239,9 +300,13 @@ describe("keys on the sheet of clear bursts", () => {
     ...patch
   });
 
-  it("confirms with Enter once, holds a burst back with X or Space, and undoes with Ctrl+Z", () => {
-    expect(sweepAction(press("Enter"), true)).toBe("confirm");
+  it("confirms with Ctrl+Enter once, holds a burst back with X or Space, and undoes with Ctrl+Z", () => {
+    expect(sweepAction(press("Enter", { ctrlKey: true }), true)).toBe("confirm");
+    expect(sweepAction(press("Enter", { ctrlKey: true, repeat: true }), true)).toBeNull();
+    // A plain Enter, the one pressed burst after burst in the review, confirms nothing here.
+    expect(sweepAction(press("Enter"), true)).toBeNull();
     expect(sweepAction(press("Enter", { repeat: true }), true)).toBeNull();
+    expect(sweepAction({ ...press("Enter", { ctrlKey: true }), shiftKey: true }, true)).toBeNull();
     expect(sweepAction(press("x"), true)).toBe("hold");
     expect(sweepAction(press(" "), true)).toBe("hold");
     expect(sweepAction(press("z", { ctrlKey: true }), true)).toBe("undo");
@@ -249,7 +314,7 @@ describe("keys on the sheet of clear bursts", () => {
   });
 
   it("hears nothing while a dialog is in front", () => {
-    expect(sweepAction(press("Enter"), false)).toBeNull();
+    expect(sweepAction(press("Enter", { ctrlKey: true }), false)).toBeNull();
   });
 });
 

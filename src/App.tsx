@@ -47,10 +47,11 @@ import {
 import { exportScopes } from "./lib/export";
 import { formatSpan } from "./lib/format";
 import { mergeArrivals } from "./lib/ingest";
+import { keyOwner } from "./lib/keyboard";
 import {
   emptyHistory,
   marksOf,
-  planChanges,
+  planMark,
   record,
   redo,
   undo,
@@ -62,8 +63,9 @@ import {
 } from "./lib/marks";
 import { moveCursor, type NavKey, type View } from "./lib/navigation";
 import { saveQueue, type SaveQueue } from "./lib/saves";
-import { sharpestInBursts } from "./lib/sharpness";
-import { pickCounts, suggestions } from "./lib/suggest";
+import { coverOnly, markTargets } from "./lib/selection";
+import { carGroups } from "./lib/triage";
+import { bestOfBurst, pickCounts, suggestions } from "./lib/suggest";
 import { emptyFlipLog, flipTracker, parseFlipLog, parseFlipMark, summarize, type FlipLog, type FlipTracker } from "./lib/timing";
 import { warmFrames, type WarmFrames } from "./lib/warm";
 import { t } from "./strings";
@@ -195,13 +197,14 @@ export function App() {
   const photos = useMemo(() => current?.photos ?? [], [current]);
   const picks = useMemo(() => suggestions(photos), [photos]);
   const within = useMemo(() => collectionOf(collections, filters.collection), [collections, filters.collection]);
+  /** Each car photo's collection: tells the review and the sheet a burst of several cars. */
+  const groups = useMemo(() => carGroups(collections), [collections]);
   const items = useMemo(
     () => visibleItems(photos, filters, picks, within, openBurst),
     [photos, filters, picks, within, openBurst]
   );
   const counts = useMemo(() => flagCounts(photos), [photos]);
   const quality = useMemo(() => qualityCounts(photos), [photos]);
-  const burstBest = useMemo(() => sharpestInBursts(photos), [photos]);
   const pickTotals = useMemo(() => pickCounts(photos, picks), [photos, picks]);
   const cameras = useMemo(() => distinct(photos, "camera"), [photos]);
   const lenses = useMemo(() => distinct(photos, "lens"), [photos]);
@@ -589,12 +592,13 @@ export function App() {
     [store]
   );
 
+  /** Undoes or redoes the last change; returns the photos it put back, or null when there was none. */
   const step = useCallback(
-    (direction: "undo" | "redo") => {
+    (direction: "undo" | "redo"): string[] | null => {
       const result = direction === "undo" ? undo(history.current) : redo(history.current);
       if (!result) {
         flash(direction === "undo" ? t.nothingToUndo : t.nothingToRedo);
-        return;
+        return null;
       }
       const previous = history.current;
       history.current = result.history;
@@ -607,6 +611,7 @@ export function App() {
       });
       if (!compare && result.ids.length === 1) setCursorId(result.ids[0]);
       flash(direction === "undo" ? t.undone(result.ids.length) : t.redone(result.ids.length));
+      return result.ids;
     },
     [store, flash, photoById, compare]
   );
@@ -651,11 +656,24 @@ export function App() {
   const mark = useCallback(
     (edit: MarkEdit) => {
       let targets: Photo[];
+      let fromSelection = false;
       if (compare) targets = photo ? [photo] : [];
-      else if (selection.size > 0) targets = photos.filter((item) => selection.has(item.id));
-      else targets = photo ? [photo] : [];
-      commit(planChanges(targets, edit));
-      if (targets.length > 1) flash(t.marked(targets.length, describe(edit)));
+      else {
+        // Only selected photos still on show: every frame the grid stands for, the
+        // ones behind a stack's cover and in a burst laid open too.
+        const visible = new Set([...framesShown(photos, filters, picks, within), ...items.map((item) => item.photo.id)]);
+        const chosen = markTargets(selection, visible, photo?.id);
+        const ids = new Set(chosen.ids);
+        targets = photos.filter((item) => ids.has(item.id));
+        fromSelection = chosen.fromSelection;
+      }
+      const { changes, spared } = planMark(targets, edit);
+      commit(changes);
+      // A batch is done once marked: the next key goes on the photo under the cursor.
+      if (fromSelection) setSelection(new Set());
+      if (targets.length > 1) flash(t.marked(targets.length - spared, describe(edit), spared));
+      const stack = compare || edit.kind !== "flag" ? null : coverOnly(items[cursor], targets.length, fromSelection);
+      if (stack !== null && targets[0]) flash(t.markedCover(targets[0].fileName, describe(edit), stack));
       if (edit.kind !== "flag" || !autoAdvance || targets.length !== 1) return;
       if (compare) {
         setCompare((value) => value && { ...value, focus: Math.min(value.ids.length - 1, value.focus + 1) });
@@ -667,8 +685,14 @@ export function App() {
         }
       }
     },
-    [compare, photo, selection, photos, commit, flash, autoAdvance, items, cursor, armFlip]
+    [compare, photo, selection, photos, filters, picks, within, commit, flash, autoAdvance, items, cursor, armFlip]
   );
+
+  // A selection belongs to what was on show when it was made: another filter,
+  // view or shoot drops it, so a later key cannot mark photos out of sight.
+  useEffect(() => {
+    setSelection((previous) => (previous.size ? new Set() : previous));
+  }, [filters, view, current?.shoot.id]);
 
   const select = useCallback(
     (index: number, intent: PointerIntent) => {
@@ -745,10 +769,20 @@ export function App() {
     [compare]
   );
 
+  // The finishing page, the export, the card import, the burst review and the
+  // sheet of clear bursts have their own keys; nothing behind them reacts.
+  const owner = keyOwner({
+    shoot: current !== null,
+    photos: current?.photos.length ?? 0,
+    card: cardOffer !== null,
+    finishing,
+    exporting,
+    review
+  });
+
   const onKey = (event: KeyboardEvent) => {
     if (event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement || event.altKey) return;
-    // The finishing page, the export, the card import and the burst review have their own keys; nothing behind them reacts.
-    if (finishing || exporting || cardOffer || (review && current && current.photos.length > 0)) return;
+    if (owner !== "shoot" && owner !== "library") return;
     if (!current) {
       if (!event.ctrlKey && !event.metaKey && event.key.toLowerCase() === "o") void chooseFolder();
       return;
@@ -925,6 +959,12 @@ export function App() {
   useEffect(() => {
     if (subjectError) setError(t.subject.failed(subjectError));
   }, [subjectError]);
+  // A judge that would not load is said once too: until it loads, a blurred
+  // car behind a fence can read as sharp, and the owner should know that.
+  const judgeError = current ? subjectProgress[current.shoot.id]?.judgeError : null;
+  useEffect(() => {
+    if (judgeError) setError(t.subject.judgeFailed(judgeError));
+  }, [judgeError]);
 
   if (!inDesktopApp && !inDemo) {
     return (
@@ -1076,7 +1116,8 @@ export function App() {
             ) : review?.sweep ? (
               <Sweep
                 photos={photos}
-                active={!finishing && !cardOffer}
+                groups={groups}
+                active={owner === "sweep"}
                 previews={previews}
                 isReady={isReady}
                 onWant={setReviewWanted}
@@ -1089,7 +1130,8 @@ export function App() {
               <BurstReview
                 photos={photos}
                 startAt={review.startAt}
-                active={!finishing && !cardOffer}
+                groups={groups}
+                active={owner === "review"}
                 previews={previews}
                 isReady={isReady}
                 onWant={setReviewWanted}
@@ -1160,7 +1202,7 @@ export function App() {
             {showInfo && (
               <Inspector
                 photo={photo}
-                best={photo ? burstBest.get(photo.burst) : undefined}
+                first={bestOfBurst(photo && picks.get(photo.id))}
                 subjectModel={current?.subjectModel ?? null}
                 flips={flips.current && summarize(flips.current)}
                 onResetFlips={resetFlips}

@@ -174,11 +174,10 @@ export function FilterBar(props: FilterBarProps) {
             onChange={(event) => set("quality", event.target.value as QualityFilter)}
             title={t.quality.title}
           >
+            {/* No counts here: the one count of frames to drop is the ranking's tab, which this quick pass would contradict. */}
             {(Object.keys(t.filters.quality) as QualityFilter[]).map((key) => (
               <option key={key} value={key}>
                 {t.filters.quality[key]}
-                {key === "review" && t.filters.qualityCount(props.quality.review + props.quality.reject)}
-                {key === "reject" && t.filters.qualityCount(props.quality.reject)}
               </option>
             ))}
           </select>

@@ -1,11 +1,14 @@
 import { describe, expect, it } from "vitest";
 import type { Photo, Subject } from "../api";
 import {
+  burstHolding,
   burstScores,
   burstsOf,
   confirmBurst,
   decided,
   defaultKeep,
+  enterAction,
+  moveLine,
   opened,
   ranked,
   reviewAction,
@@ -155,6 +158,106 @@ describe("reviewing by burst", () => {
       ["p0", "reject"],
       ["p5", "keep"]
     ]);
+  });
+
+  it("a frame given stars or a colour counts as kept by hand: confirming never rejects it", () => {
+    // Twelve frames keep two; the ninth in rank carries five stars, set in the grid.
+    const burst = Array.from({ length: 12 }, (_, index) => photo(`p${index}`, { subject: subject(99 - index) }));
+    burst[8] = { ...burst[8], rating: 5 };
+    const review = opened(burst);
+    const order = ranked(burst, burstScores(burst));
+    expect(review.keep).toBe(2);
+    expect(order[8].id).toBe("p8");
+
+    // B, then Enter: the review confirms with what stands by hand.
+    const changes = confirmBurst(order, review.keep, standing(burst));
+    const after = withMarks(burst, new Map(changes.map((change) => [change.id, change.after])));
+    expect(after.find((item) => item.id === "p8")?.flag).toBe(1);
+    expect(after.find((item) => item.id === "p8")?.rating).toBe(5);
+    expect(flags(after).filter((flag) => flag === 1)).toHaveLength(3);
+    expect(flags(after).filter((flag) => flag === -1)).toHaveLength(9);
+
+    // A colour label alone counts the same; a frame freed in this review follows the preselection.
+    const labelled = burst.map((item) => (item.id === "p8" ? { ...item, rating: 0, color: "red" } : item));
+    expect(standing(labelled).get("p8")).toBe("keep");
+    expect(standing(burst, new Map([["p8", null]])).has("p8")).toBe(false);
+    expect(standing(burst, new Map([["p8", "reject"]])).get("p8")).toBe("reject");
+    // A frame rejected by hand stays rejected, stars or not.
+    expect(standing([{ ...burst[8], flag: -1 }]).get("p8")).toBe("reject");
+  });
+
+  it("moving the line over a frame with stars leaves it kept: ] then [ never rejects it", () => {
+    // Twelve frames keep two; `starred` frame (by rank, as the ids go) carries five stars.
+    const burstWith = (starred: string) =>
+      Array.from({ length: 12 }, (_, index) =>
+        photo(`p${index}`, { subject: subject(99 - index), rating: `p${index}` === starred ? 5 : 0 })
+      );
+    /** Presses ] and [ from `keep`, then confirms: each frame's flag after, by id. */
+    const after = (burst: Photo[], keys: string, keep = 2, touched = new Map<string, Manual | null>()) => {
+      const order = ranked(burst, burstScores(burst));
+      let at = { keep, touched };
+      for (const key of keys) at = moveLine(order, at.keep, at.touched, key === "]" ? 1 : -1) ?? at;
+      const changes = confirmBurst(order, at.keep, standing(burst, at.touched));
+      const marked = withMarks(burst, new Map(changes.map((change) => [change.id, change.after])));
+      return { ...at, flags: new Map(marked.map((item) => [item.id, item.flag])) };
+    };
+
+    // The first frame past the line carries the stars: ] seems to change
+    // nothing, as it is kept already, and the [ after it must not let it go.
+    const next = after(burstWith("p2"), "][");
+    expect(next.keep).toBe(2);
+    expect(standing(burstWith("p2"), next.touched).get("p2")).toBe("keep");
+    expect(next.flags.get("p2")).toBe(1);
+
+    // The ninth in rank: ] seven times takes the line past it, [ once brings it back.
+    const ninth = after(burstWith("p8"), "]]]]]]][");
+    expect(ninth.keep).toBe(8);
+    expect(ninth.flags.get("p8")).toBe(1);
+    // Without stars that frame would go.
+    expect(next.flags.get("p8")).toBe(-1);
+
+    // A frame decided in this review still follows the line that crosses it: X'd, then taken in by ].
+    const crossedOut = after(burstWith("p8"), "]", 2, new Map([["p2", "reject"]]));
+    expect(crossedOut.touched.get("p2")).toBe(null);
+    expect(crossedOut.flags.get("p2")).toBe(1);
+    // U on the starred frame is a decision too: after it, the line lets it go.
+    expect(after(burstWith("p8"), "[", 9, new Map([["p8", null]])).flags.get("p8")).toBe(-1);
+    // At either end the line does not move.
+    const order = ranked(burstWith("p8"), burstScores(burstWith("p8")));
+    expect(moveLine(order, 0, new Map(), -1)).toBe(null);
+    expect(moveLine(order, order.length, new Map(), 1)).toBe(null);
+  });
+
+  it("the first Enter on a burst blurred throughout warns; a second one confirms", () => {
+    const blurred = (id: string) => photo(id, { subject: { ...subject(90), sharp: 0.2 } });
+    const burst = [blurred("a"), blurred("b"), blurred("c")];
+    expect(opened(burst).keep).toBe(0);
+
+    expect(enterAction(burst, 0, false)).toBe("warn");
+    expect(enterAction(burst, 0, true)).toBe("confirm");
+    // ] or P first keeps a frame: the burst is not rejected whole, Enter confirms at once.
+    expect(enterAction(burst, 1, false)).toBe("confirm");
+    // A burst with a sharp frame, and a single frame on show alone, confirm as before.
+    expect(enterAction([blurred("a"), photo("d", { subject: { ...subject(90), sharp: 0.8 } })], 1, false)).toBe("confirm");
+    expect(enterAction([blurred("a")], 0, false)).toBe("confirm");
+    // Nothing kept on screen warns whatever the ranking says now: a burst opened
+    // blurred whose readings later improve, or one taken down to nothing with [.
+    expect(enterAction([blurred("a"), photo("d", { subject: { ...subject(90), sharp: 0.8 } })], 0, false)).toBe("warn");
+    // A held-down Enter never reaches it: only a fresh press is a second Enter.
+    const enter = { key: "Enter", ctrlKey: false, metaKey: false, shiftKey: false, altKey: false, repeat: true };
+    expect(reviewAction(enter, true)).toBe(null);
+  });
+
+  it("after an undo the review goes back to the burst the undo took back", () => {
+    const photos = [photo("a", { burst: 0 }), photo("b", { burst: 0 }), photo("c", { burst: 1 }), photo("d", { burst: 2 })];
+    const bursts = burstsOf(photos);
+    // Enter on the second burst moved the review on to the third; Ctrl+Z restores "c".
+    const confirmed = confirmBurst(bursts[1], 1, new Map());
+    const back = undo(record(emptyHistory(), confirmed))!;
+    expect(burstHolding(bursts, back.ids)).toBe(1);
+    expect(burstHolding(bursts, ["b", "d"])).toBe(0);
+    expect(burstHolding(bursts, [])).toBe(-1);
+    expect(burstHolding(bursts, ["elsewhere"])).toBe(-1);
   });
 
   it("the order of a burst is settled when it is opened and stays while scores arrive", () => {

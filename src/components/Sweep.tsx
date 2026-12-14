@@ -9,6 +9,8 @@ import { Picture } from "./Picture";
 interface SweepProps {
   /** Every photo of the shoot with its marks as they are now, in capture order. */
   photos: Photo[];
+  /** Each car photo's collection (`triage.carGroups`): a burst of several cars is never on the sheet. */
+  groups: ReadonlyMap<string, string>;
   /** False while a dialog is in front: no key reaches it then. */
   active: boolean;
   previews: Map<string, string>;
@@ -35,20 +37,23 @@ const GAP = 10;
 /**
  * The clear bursts on one sheet: only the frames each would keep. One look
  * finds a kept frame that should not be; X holds its burst back for the
- * review, and Enter confirms the rest together. It opens only once enough
+ * review, and Ctrl+Enter confirms the rest together. It opens only once enough
  * clear bursts were reviewed one by one and their proposals mostly stood.
  * The bursts on it are the ones clear when it opened: one that turns clear
  * while it is open (scores arriving, an undo) is not confirmed unseen.
  */
-export function Sweep({ photos, active, previews, isReady, onWant, onCommit, onUndo, onNotice, onClose }: SweepProps) {
+export function Sweep({ photos, groups, active, previews, isReady, onWant, onCommit, onUndo, onNotice, onClose }: SweepProps) {
   const [held, setHeld] = useState<Set<string>>(new Set());
   const [focusId, setFocusId] = useState<string | null>(null);
   const [enlarged, setEnlarged] = useState(false);
-  const [shownAtOpen] = useState(() => new Set(sweep(photos, new Set()).entries.map((entry) => entry.signature)));
-  const plan = useMemo(() => sweep(photos, held, shownAtOpen), [photos, held, shownAtOpen]);
+  const [shownAtOpen] = useState(
+    () => new Set(sweep(photos, new Set(), undefined, groups).entries.map((entry) => entry.signature))
+  );
+  // Collections worked out after the sheet opened still take a burst of several cars off it.
+  const plan = useMemo(() => sweep(photos, held, shownAtOpen, groups), [photos, held, shownAtOpen, groups]);
   // Counted from the bursts confirmed one by one in the review, in any shoot.
   const [done] = useState(() => reviewed());
-  const gate = useMemo(() => ({ done, clear: clearBursts(photos), ...calibration(done) }), [photos, done]);
+  const gate = useMemo(() => ({ done, clear: clearBursts(photos, groups), ...calibration(done) }), [photos, groups, done]);
   const tiles = useMemo<Tile[]>(
     () => plan.entries.flatMap((entry) => entry.kept.map((photo, index) => ({ photo, entry, lead: index === 0 }))),
     [plan.entries]
@@ -113,7 +118,7 @@ export function Sweep({ photos, active, previews, isReady, onWant, onCommit, onU
           break;
         }
         onCommit(plan.changes);
-        onNotice(t.sweep.done(plan.bursts));
+        onNotice(t.sweep.done(plan.bursts, plan.spared));
         setHeld(new Set());
         onClose();
         break;
@@ -193,6 +198,7 @@ export function Sweep({ photos, active, previews, isReady, onWant, onCommit, onU
           {t.sweep.summary(plan.bursts, plan.kept, plan.rejected, formatBytes(plan.rejectedBytes))}
         </span>
         {plan.held > 0 && <span className="faint">{t.sweep.held(plan.held)}</span>}
+        {plan.spared > 0 && <span className="faint">{t.sweep.spared(plan.spared)}</span>}
         <span className="faint">{t.sweep.calibrated(gate.done.decided, gate.done.unchanged)}</span>
       </header>
       {enlarged ? (
@@ -234,7 +240,7 @@ export function Sweep({ photos, active, previews, isReady, onWant, onCommit, onU
         </div>
       )}
       <footer className="keys">
-        <SweepKey caps={["Enter"]} label={t.sweep.keys.confirm} />
+        <SweepKey caps={["Ctrl", "Enter"]} label={t.sweep.keys.confirm} />
         <SweepKey caps={["X"]} label={t.sweep.keys.hold} />
         <SweepKey caps={["←", "→", "↑", "↓"]} label={t.sweep.keys.move} />
         <SweepKey caps={["Z"]} label={t.sweep.keys.enlarge} />

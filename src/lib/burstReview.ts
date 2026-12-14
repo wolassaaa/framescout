@@ -1,5 +1,5 @@
 import type { Photo } from "../api";
-import { marksOf, type Flag, type MarkChange } from "./marks";
+import { marksOf, pickedByHand, type Flag, type MarkChange } from "./marks";
 import { measuresOf, rankBurst, rankKeys, howSharp, type Measure } from "./rank";
 
 /** A decision made by hand for one frame while its burst is reviewed. */
@@ -75,6 +75,33 @@ export function confirmBurst(order: Photo[], keep: number, manual: Map<string, M
   return changes;
 }
 
+/**
+ * What Enter does to the burst on show: confirm it, or first warn that it
+ * would reject every frame. A burst of two or more that the ranking calls
+ * blurred throughout (`keepFor` 0) keeps nothing as proposed, and in a
+ * pilot such bursts held a usable, slightly soft best frame; in a run of
+ * Enter, Enter, Enter one press must not throw the whole burst away. So the
+ * first Enter there only warns, and a second one (`warned`) confirms. Once
+ * the person keeps a frame (] or P, or one kept by hand before) the burst
+ * is no longer rejected whole, and Enter confirms as anywhere else. What is
+ * kept on screen decides, not `keepFor` now: the review settles its line
+ * when the burst opens, and readings arriving later must not turn the
+ * warning off; [ down to nothing warns too.
+ */
+export function enterAction(burst: Photo[], kept: number, warned: boolean): "confirm" | "warn" {
+  return burst.length > 1 && kept === 0 && !warned ? "warn" : "confirm";
+}
+
+/**
+ * The burst an undo went back on: the one holding the first photo it
+ * restored, or -1. The review shows that burst again, so what was taken
+ * back is in front of the person and not a burst behind them.
+ */
+export function burstHolding(bursts: Photo[][], ids: readonly string[]): number {
+  const first = ids[0];
+  return first === undefined ? -1 : bursts.findIndex((burst) => burst.some((photo) => photo.id === first));
+}
+
 /** Every frame of the burst is kept or rejected. */
 export const decided = (burst: Photo[]) => burst.every((photo) => photo.flag !== 0);
 
@@ -83,15 +110,50 @@ export const decided = (burst: Photo[]) => burst.every((photo) => photo.flag !==
  * decided in this review (`touched`) goes first; `null` there frees a frame
  * to follow the preselection. Otherwise a frame says what it is marked as
  * now: one kept or rejected earlier counts as decided by hand, and stops
- * counting when that mark is taken back.
+ * counting when that mark is taken back. A frame given stars or a colour
+ * label and no flag counts as kept by hand (`pickedByHand`): the person
+ * picked it out, so confirming the burst never rejects it.
  */
 export function standing(burst: Photo[], touched: Map<string, Manual | null> = new Map()): Map<string, Manual> {
   const decided = new Map<string, Manual>();
   for (const photo of burst) {
-    const way = touched.has(photo.id) ? touched.get(photo.id) : photo.flag === 1 ? "keep" : photo.flag === -1 ? "reject" : null;
+    const way = touched.has(photo.id)
+      ? touched.get(photo.id)
+      : photo.flag === 1
+        ? "keep"
+        : photo.flag === -1
+          ? "reject"
+          : pickedByHand(photo)
+            ? "keep"
+            : null;
     if (way) decided.set(photo.id, way);
   }
   return decided;
+}
+
+/**
+ * The keep line moved one frame (] keeps one more, [ one fewer): the new
+ * count and what stands decided in this review; null at either end. A frame
+ * decided by hand that the line crosses follows the line again, so ] takes
+ * in a frame X turned down and [ lets go of one kept on an earlier pass.
+ * Not a frame kept for its stars or colour (`pickedByHand`) that this review
+ * has not touched: moving the line is no decision about that photo, so it
+ * stays kept, and ] then [ never turns it into a reject. Only P, X or U on
+ * the frame itself decides it here.
+ */
+export function moveLine(
+  order: Photo[],
+  keep: number,
+  touched: Map<string, Manual | null>,
+  by: 1 | -1
+): { keep: number; touched: Map<string, Manual | null> } | null {
+  const next = Math.min(order.length, Math.max(0, keep + by));
+  if (next === keep) return null;
+  const crossed = order[by > 0 ? keep : keep - 1];
+  if (!crossed) return { keep: next, touched };
+  const way = standing([crossed], touched).get(crossed.id);
+  const starred = way === "keep" && pickedByHand(crossed) && !touched.has(crossed.id);
+  return { keep: next, touched: way && !starred ? new Map(touched).set(crossed.id, null) : touched };
 }
 
 /** A burst as it was when the review opened it. */

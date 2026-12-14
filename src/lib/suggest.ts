@@ -80,6 +80,17 @@ export function pickOf(photo: Photo, picks: Map<string, Suggestion>): Pick | nul
   return suggestion.pick;
 }
 
+/**
+ * Whether the frame is the one its burst (of two or more) ranks first, as
+ * the review and the grid's best tag have it. Never a blurred frame: a
+ * burst blurred throughout has no best (`keepFor` 0, every frame dropped),
+ * and the frame the ranking puts first is one the judge, the car's edges
+ * and the AF points read best, not the one with the most texture.
+ */
+export function bestOfBurst(suggestion: Suggestion | undefined): boolean {
+  return !!suggestion && suggestion.size > 1 && suggestion.pick === "best" && suggestion.sharp !== "blurred";
+}
+
 /** A frame tagged to drop because it is blurred where the camera focused. */
 export function blurredDrop(photo: Photo, picks: Map<string, Suggestion>): boolean {
   return pickOf(photo, picks) === "drop" && picks.get(photo.id)?.sharp === "blurred";

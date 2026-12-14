@@ -51,6 +51,36 @@ export function editMarks(marks: Marks, edit: MarkEdit): Marks {
   }
 }
 
+/**
+ * Stars or a colour label: the person picked the photo out by hand, so it
+ * counts as kept by hand even before it is flagged.
+ */
+export const pickedByHand = (marks: { rating: number; color: string | null }) => marks.rating > 0 || marks.color != null;
+
+/**
+ * A batch of changes with every reject of a photo picked out by hand
+ * (`pickedByHand`) taken out: those photos are left as they are, and
+ * `spared` says which, so the interface can say how many. A mark that
+ * rejects many photos at once must never take one the person starred.
+ */
+export function spareHandPicked(changes: MarkChange[]): { changes: MarkChange[]; spared: MarkChange[] } {
+  const spared = changes.filter((change) => change.after.flag === -1 && change.before.flag !== -1 && pickedByHand(change.before));
+  if (!spared.length) return { changes, spared };
+  return { changes: changes.filter((change) => !spared.includes(change)), spared };
+}
+
+/**
+ * The changes a key press makes to the photos it goes on. On more than one
+ * photo it is a batch, and a batch reject passes over the photos picked out
+ * by hand (`spareHandPicked`); one photo is the person's own choice.
+ */
+export function planMark(targets: Photo[], edit: MarkEdit): { changes: MarkChange[]; spared: number } {
+  const changes = planChanges(targets, edit);
+  if (targets.length < 2) return { changes, spared: 0 };
+  const batch = spareHandPicked(changes);
+  return { changes: batch.changes, spared: batch.spared.length };
+}
+
 /** The changes an edit makes to a set of photos; unchanged photos are left out. */
 export function planChanges(targets: Photo[], edit: MarkEdit): MarkChange[] {
   const changes: MarkChange[] = [];

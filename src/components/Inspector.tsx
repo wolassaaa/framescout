@@ -1,14 +1,13 @@
 import type { Photo } from "../api";
 import { formatAperture, formatBytes, formatCaptured, formatFocal, formatShutter, rawExtension } from "../lib/format";
 import { JUDGE_LINES, sharpLooks } from "../lib/rank";
-import { shareOfBest, type BurstBest } from "../lib/sharpness";
 import { TARGET_MS, type FlipSummary } from "../lib/timing";
 import { t } from "../strings";
 
 interface InspectorProps {
   photo: Photo | undefined;
-  /** The sharpest frame of the photo's burst, if it is in one. */
-  best: BurstBest | undefined;
+  /** The photo is the one its burst ranks first (`suggest.bestOfBurst`). */
+  first: boolean;
   /** The detector that scores this shoot, if there is one. */
   subjectModel: string | null;
   /** Measured flip times in the loupe; null before the first flip. */
@@ -18,11 +17,10 @@ interface InspectorProps {
 }
 
 /** A sheet that slides over the right edge; toggled with I. */
-export function Inspector({ photo, best, subjectModel, flips, onResetFlips, onClose }: InspectorProps) {
+export function Inspector({ photo, first, subjectModel, flips, onResetFlips, onClose }: InspectorProps) {
   if (!photo) return null;
   const score = photo.score;
   const subject = photo.subject;
-  const share = shareOfBest(photo, best);
   const exposure = [formatShutter(photo.exposureTime), formatAperture(photo.aperture), photo.iso ? `ISO ${photo.iso}` : null]
     .filter(Boolean)
     .join("   ");
@@ -129,9 +127,7 @@ export function Inspector({ photo, best, subjectModel, flips, onResetFlips, onCl
                 </p>
               );
             })}
-            {best && (
-              <p className="faint">{best.id === photo.id ? t.quality.sharpest : t.quality.ofBest(share ?? 0)}</p>
-            )}
+            {first && <p className="faint">{t.quality.sharpest}</p>}
             {score.reasons.length > 0 && (
               <ul className="quality-reasons">
                 {score.reasons.map((reason) => (
