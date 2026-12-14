@@ -85,3 +85,16 @@ required-features = ["detector"]
 [[example]]
 name = "fill_racing"
 required-features = ["detector"]
+
+# Read-only reports on the app's library whose tests run with `cargo test`.
+[[example]]
+name = "audit_holding"
+test = true
+
+[[example]]
+name = "usage_report"
+test = true
+
+[[example]]
+name = "dupes_report"
+test = true

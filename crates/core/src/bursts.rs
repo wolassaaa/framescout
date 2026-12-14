@@ -13,19 +13,41 @@ pub const BURST_GAP_SECONDS: f64 = 1.0;
 /// are already sorted by capture time. Photos without a capture time are
 /// each a group of one.
 pub fn assign_bursts(photos: &mut [Photo]) {
-    let times: Vec<Option<f64>> = photos
+    let frames: Vec<(Option<&str>, Option<&str>)> = photos
         .iter()
-        .map(|photo| photo.meta.captured_at.as_deref().and_then(capture_seconds))
+        .map(|photo| {
+            (
+                photo.meta.captured_at.as_deref(),
+                photo.meta.camera.as_deref(),
+            )
+        })
+        .collect();
+    let numbers = burst_numbers(&frames);
+    for (photo, (burst, size)) in photos.iter_mut().zip(numbers) {
+        photo.burst = burst;
+        photo.burst_size = size;
+    }
+}
+
+/// The burst (group index, in order) and the burst's size of each frame,
+/// given as its capture time and camera, for frames already sorted by
+/// capture time: what [`assign_bursts`] gives photos, for code that reads
+/// the library without them.
+pub fn burst_numbers(frames: &[(Option<&str>, Option<&str>)]) -> Vec<(u32, u32)> {
+    let times: Vec<Option<f64>> = frames
+        .iter()
+        .map(|(captured_at, _)| captured_at.and_then(capture_seconds))
         .collect();
     let mut group = 0u32;
+    let mut numbers = Vec::with_capacity(frames.len());
     let mut starts = vec![0usize];
-    for index in 0..photos.len() {
+    for index in 0..frames.len() {
         if index > 0 {
             let joined = match (times[index - 1], times[index]) {
                 (Some(previous), Some(current)) => {
                     let gap = current - previous;
                     (0.0..=BURST_GAP_SECONDS).contains(&gap)
-                        && photos[index - 1].meta.camera == photos[index].meta.camera
+                        && frames[index - 1].1 == frames[index].1
                 }
                 _ => false,
             };
@@ -34,15 +56,16 @@ pub fn assign_bursts(photos: &mut [Photo]) {
                 starts.push(index);
             }
         }
-        photos[index].burst = group;
+        numbers.push((group, 1));
     }
-    starts.push(photos.len());
+    starts.push(frames.len());
     for window in starts.windows(2) {
         let size = (window[1] - window[0]) as u32;
-        for photo in &mut photos[window[0]..window[1]] {
-            photo.burst_size = size;
+        for number in &mut numbers[window[0]..window[1]] {
+            number.1 = size;
         }
     }
+    numbers
 }
 
 /// `YYYY-MM-DDTHH:MM:SS[.fraction]` → seconds since 1970-01-01 (the zone does
@@ -139,5 +162,17 @@ mod tests {
             groups,
             vec![(0, 3), (0, 3), (0, 3), (1, 1), (2, 1), (3, 1), (4, 1)]
         );
+    }
+
+    #[test]
+    fn frames_read_without_photos_group_the_same_way() {
+        let frames = [
+            (Some("2026-03-13T14:00:00.10"), Some("R5")),
+            (Some("2026-03-13T14:00:00.50"), Some("R5")),
+            (Some("2026-03-13T14:00:03.00"), Some("R5")),
+            (None, Some("R5")),
+        ];
+        assert_eq!(burst_numbers(&frames), [(0, 2), (0, 2), (1, 1), (2, 1)]);
+        assert!(burst_numbers(&[]).is_empty());
     }
 }

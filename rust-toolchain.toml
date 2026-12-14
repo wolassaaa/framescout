@@ -1,0 +1,6 @@
+# The compiler the owner's machine builds with, so CI's clippy and rustfmt
+# judge a commit as they do there. Move it forward on purpose, with a run of
+# the checks, not when a newer stable happens to come out.
+[toolchain]
+channel = "1.97.0"
+components = ["clippy", "rustfmt"]

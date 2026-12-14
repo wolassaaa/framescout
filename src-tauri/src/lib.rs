@@ -56,10 +56,10 @@ struct AppState {
     detecting: Busy,
 }
 
-/// The CLIP judge once it has been looked for: `None` before, `Some(None)`
-/// when there is none.
+/// The CLIP judge once it has been loaded: `None` before (and always when
+/// its files are not on this machine), `Some(Err)` with why it would not load.
 #[cfg(feature = "detector")]
-type Judge = Arc<Mutex<Option<Option<Arc<framescout_core::analyze::clip::Clip>>>>>;
+type Judge = Arc<Mutex<Option<Result<Arc<framescout_core::analyze::clip::Clip>, String>>>>;
 
 /// The folders a model may be under: the app's data folder, then the
 /// folders above the working directory (the repository's `models` folder
@@ -152,6 +152,10 @@ struct SubjectProgress {
     total: usize,
     /// Why the detector could not be started, when it could not.
     error: Option<String>,
+    /// Why the CLIP judge would not load, when its files are on this
+    /// machine and it would not. Cars are then judged by the pixel measures
+    /// alone, which a fence fools, until the app is started again and it loads.
+    judge_error: Option<String>,
 }
 
 #[derive(Clone, Serialize)]
@@ -977,7 +981,10 @@ impl Detector {
         };
         let (app, library) = (&self.app, &self.library);
         let name = model_name(&self.model);
-        let Ok(mut jobs) = library.subjects_pending(shoot_id, name) else {
+        // Cars the judge has not seen wait for it while it can be had: its
+        // files are here and it has not failed to load in this run.
+        let judge_expected = self.judge_folder.is_some() && self.judge_failure().is_none();
+        let Ok(mut jobs) = library.subjects_pending(shoot_id, name, judge_expected) else {
             return Some(0);
         };
         {
@@ -987,8 +994,7 @@ impl Detector {
         if jobs.is_empty() && !announce_idle {
             return Some(0);
         }
-        let total = jobs.len();
-        let report = |done: usize, error: Option<String>| {
+        let report = |done: usize, total: usize, error: Option<String>| {
             let _ = app.emit(
                 "subject-progress",
                 SubjectProgress {
@@ -996,10 +1002,11 @@ impl Detector {
                     done,
                     total,
                     error,
+                    judge_error: self.judge_failure(),
                 },
             );
         };
-        report(0, None);
+        report(0, jobs.len(), None);
         if jobs.is_empty() {
             return Some(0);
         }
@@ -1011,24 +1018,25 @@ impl Detector {
                 None => match Finder::load(&self.model) {
                     Ok(loaded) => slot.insert(Arc::new(loaded)).clone(),
                     Err(error) => {
-                        report(0, Some(to_message(error)));
+                        report(0, jobs.len(), Some(to_message(error)));
                         return None;
                     }
                 },
             }
         };
         // The judge is optional: without its files, or if it will not load,
-        // cars are judged by the pixel measures alone.
-        let judge = {
-            let mut slot = self.judge.lock().unwrap_or_else(|p| p.into_inner());
-            slot.get_or_insert_with(|| {
-                let folder = self.judge_folder.as_deref()?;
-                framescout_core::analyze::clip::Clip::load(folder)
-                    .ok()
-                    .map(Arc::new)
-            })
-            .clone()
-        };
+        // cars are judged by the pixel measures alone. A load that fails is
+        // said in every report, not tried again in this run.
+        let judge = self.judge();
+        if judge.is_none() && jobs.iter().any(|job| job.rejudge) {
+            // Looked at already; without the judge there is nothing to add.
+            jobs.retain(|job| !job.rejudge);
+            report(0, jobs.len(), None);
+            if jobs.is_empty() {
+                return Some(0);
+            }
+        }
+        let total = jobs.len();
         // Cars stored before the judge was asked whether they are racing
         // cars: answered from their stored looks, no photo is read.
         if let Some(judge) = judge.as_deref() {
@@ -1053,6 +1061,15 @@ impl Detector {
                         // the next time the shoot is opened.
                         match analyse(&finder, judge.as_deref(), &job.jpeg, job.orientation) {
                             Ok(subject) => {
+                                // The judge failed on this photo: it is kept
+                                // without the judge's reading, and judged again
+                                // when the shoot is next opened, not by this job.
+                                if judge.is_some() && !subject.judged {
+                                    unreadable
+                                        .lock()
+                                        .unwrap_or_else(|p| p.into_inner())
+                                        .insert(job.photo_id.clone());
+                                }
                                 if library.store_subject(job, name, &subject).is_ok() {
                                     stored.fetch_add(1, Ordering::Relaxed);
                                     let _ = app.emit(
@@ -1075,9 +1092,31 @@ impl Detector {
                     }
                 });
             });
-            report(done.load(Ordering::Relaxed), None);
+            report(done.load(Ordering::Relaxed), total, None);
         }
         Some(stored.load(Ordering::Relaxed))
+    }
+
+    /// The CLIP judge, loaded the first time it is asked for when its files
+    /// are on this machine. `None` without them, or when it would not load.
+    fn judge(&self) -> Option<Arc<framescout_core::analyze::clip::Clip>> {
+        let folder = self.judge_folder.as_deref()?;
+        let mut slot = self.judge.lock().unwrap_or_else(|p| p.into_inner());
+        slot.get_or_insert_with(|| {
+            framescout_core::analyze::clip::Clip::load(folder)
+                .map(Arc::new)
+                .map_err(to_message)
+        })
+        .as_ref()
+        .ok()
+        .cloned()
+    }
+
+    /// Why the judge would not load, once it has failed to.
+    fn judge_failure(&self) -> Option<String> {
+        let slot = self.judge.lock().unwrap_or_else(|p| p.into_inner());
+        slot.as_ref()
+            .and_then(|loaded| loaded.as_ref().err().cloned())
     }
 }
 
@@ -1182,58 +1221,129 @@ fn claim_when_free(busy: &Busy, shoot_id: &str, still_wanted: &dyn Fn() -> bool)
     }
 }
 
+/// Opens the library and starts what the window's commands rely on.
+fn start(app: &mut tauri::App) -> anyhow::Result<()> {
+    let data_dir = app
+        .path()
+        .app_local_data_dir()
+        .map_err(|error| anyhow::anyhow!("find the app's data folder: {error}"))?;
+    // The thumbnails and previews of photos on a fixed drive go to
+    // that drive (`FrameScoutCache` at its root); those of photos on
+    // a card or a network drive go here, or to the folder
+    // FRAMESCOUT_CACHE names. They are made again when missing.
+    let cache_dir = std::env::var_os("FRAMESCOUT_CACHE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| data_dir.join("cache"));
+    let library = Library::open_beside_photos(&data_dir, &cache_dir)?;
+    let _ = app.asset_protocol_scope().allow_directory(&cache_dir, true);
+    // Leave one core for the UI and the preview requests.
+    let threads =
+        std::thread::available_parallelism().map_or(2, |n| n.get().saturating_sub(1).max(1));
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(threads)
+        .thread_name(|index| format!("framescout-cache-{index}"))
+        // Background jobs decode on the graphics card's JPEG engine
+        // when nvJPEG is present, leaving the CPU free; a preview the
+        // loupe is waiting for stays on the CPU and never queues
+        // behind them.
+        .start_handler(|_| {
+            #[cfg(windows)]
+            framescout_core::nvjpeg::set_gpu_decoding(true);
+        })
+        .build()?;
+    #[cfg(feature = "detector")]
+    let judge_folder = framescout_core::analyze::subject::clip_path(&model_roots(&data_dir));
+    app.manage(AppState {
+        library: Arc::new(library),
+        job_generation: Arc::new(AtomicU64::new(0)),
+        pool: Arc::new(pool),
+        subject_model: find_subject_model(&data_dir),
+        data_dir,
+        import: Mutex::new(None),
+        moving: Arc::new(AtomicBool::new(false)),
+        export_stop: Arc::new(AtomicBool::new(false)),
+        #[cfg(feature = "detector")]
+        finder: Arc::new(Mutex::new(None)),
+        #[cfg(feature = "detector")]
+        judge: Arc::new(Mutex::new(None)),
+        #[cfg(feature = "detector")]
+        judge_folder,
+        #[cfg(feature = "detector")]
+        detecting: Busy::default(),
+    });
+    watch_cards(app.handle().clone());
+    Ok(())
+}
+
+/// What the person is told when FrameScout cannot start, by what went
+/// wrong, with the error itself below it. It is shown before the window has
+/// its interface, so it cannot come from `src/strings.ts` like the rest of
+/// the interface's copy.
+fn startup_failure(error: &anyhow::Error) -> String {
+    use framescout_core::library::{LIBRARY_BACKUP_FAILED, LIBRARY_TOO_NEW};
+    let says = |prefix: &str| {
+        error
+            .chain()
+            .any(|cause| cause.to_string().starts_with(prefix))
+    };
+    let what = if says(LIBRARY_TOO_NEW) {
+        "这个照片库是更新版本的 FrameScout 写的，这个版本打不开它。\n\
+         库没有被改动。请改用更新的 FrameScout 打开它。"
+    } else if says(LIBRARY_BACKUP_FAILED) {
+        "这个版本要升级照片库，升级之前要先在库旁边存一份备份，这份备份没能写下，多半是磁盘空间不够。\n\
+         库没有升级，也没有被改动。腾出空间后再打开 FrameScout。"
+    } else {
+        "FrameScout 没能启动。"
+    };
+    format!("{what}\n\n详情：{error:#}")
+}
+
+/// Says why FrameScout cannot start and ends it with exit code 1. Called
+/// from `setup`, which runs on the window's thread as the event loop starts:
+/// the window, which has nothing to show, is hidden first.
+fn refuse_to_start(app: &tauri::App, message: &str) -> ! {
+    for window in app.webview_windows().values() {
+        let _ = window.hide();
+    }
+    tell_and_close(message)
+}
+
+/// Shows `message` in a Windows message box and ends FrameScout with exit
+/// code 1. A release build has no console, and a panic there closed the app
+/// without a word. The box runs on a thread of its own: shown from the
+/// window's thread inside the event loop, it would hand that loop's
+/// messages to a handler that is still busy.
+fn tell_and_close(message: &str) -> ! {
+    eprintln!("{message}");
+    #[cfg(windows)]
+    {
+        use windows::core::HSTRING;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            MessageBoxW, MB_ICONERROR, MB_OK, MB_SETFOREGROUND,
+        };
+        let message = message.to_owned();
+        let _ = std::thread::spawn(move || {
+            let (text, title) = (HSTRING::from(message), HSTRING::from("FrameScout"));
+            // SAFETY: both strings are valid, NUL-terminated and outlive the
+            // call; no owner window is given.
+            unsafe {
+                MessageBoxW(None, &text, &title, MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
+            }
+        })
+        .join();
+    }
+    std::process::exit(1)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let ran = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
-            let data_dir = app.path().app_local_data_dir()?;
-            // The thumbnails and previews of photos on a fixed drive go to
-            // that drive (`FrameScoutCache` at its root); those of photos on
-            // a card or a network drive go here, or to the folder
-            // FRAMESCOUT_CACHE names. They are made again when missing.
-            let cache_dir = std::env::var_os("FRAMESCOUT_CACHE")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| data_dir.join("cache"));
-            let library = Library::open_beside_photos(&data_dir, &cache_dir)?;
-            let _ = app.asset_protocol_scope().allow_directory(&cache_dir, true);
-            // Leave one core for the UI and the preview requests.
-            let threads = std::thread::available_parallelism()
-                .map_or(2, |n| n.get().saturating_sub(1).max(1));
-            let pool = rayon::ThreadPoolBuilder::new()
-                .num_threads(threads)
-                .thread_name(|index| format!("framescout-cache-{index}"))
-                // Background jobs decode on the graphics card's JPEG engine
-                // when nvJPEG is present, leaving the CPU free; a preview the
-                // loupe is waiting for stays on the CPU and never queues
-                // behind them.
-                .start_handler(|_| {
-                    #[cfg(windows)]
-                    framescout_core::nvjpeg::set_gpu_decoding(true);
-                })
-                .build()?;
-            #[cfg(feature = "detector")]
-            let judge_folder =
-                framescout_core::analyze::subject::clip_path(&model_roots(&data_dir));
-            app.manage(AppState {
-                library: Arc::new(library),
-                job_generation: Arc::new(AtomicU64::new(0)),
-                pool: Arc::new(pool),
-                subject_model: find_subject_model(&data_dir),
-                data_dir,
-                import: Mutex::new(None),
-                moving: Arc::new(AtomicBool::new(false)),
-                export_stop: Arc::new(AtomicBool::new(false)),
-                #[cfg(feature = "detector")]
-                finder: Arc::new(Mutex::new(None)),
-                #[cfg(feature = "detector")]
-                judge: Arc::new(Mutex::new(None)),
-                #[cfg(feature = "detector")]
-                judge_folder,
-                #[cfg(feature = "detector")]
-                detecting: Busy::default(),
-            });
-            watch_cards(app.handle().clone());
+            if let Err(error) = start(app) {
+                // Without the library the window could only show errors.
+                refuse_to_start(app, &startup_failure(&error));
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -1261,13 +1371,58 @@ pub fn run() {
             cancel_export,
             name_collection
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running FrameScout");
+        .run(tauri::generate_context!());
+    // Tauri itself would not start: its window or WebView2.
+    if let Err(error) = ran {
+        tell_and_close(&startup_failure(&anyhow::anyhow!("{error}")));
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_library_a_newer_build_wrote_is_explained_instead_of_closing_the_app() {
+        let data_dir = tempfile::tempdir().unwrap();
+        let cache_dir = tempfile::tempdir().unwrap();
+        drop(Library::open(data_dir.path()).unwrap());
+        rusqlite::Connection::open(data_dir.path().join("library.sqlite"))
+            .unwrap()
+            .pragma_update(None, "user_version", 1000)
+            .unwrap();
+
+        // What `start` meets: an error to explain, not a panic.
+        let error = Library::open_beside_photos(data_dir.path(), cache_dir.path())
+            .err()
+            .expect("refused");
+        let message = startup_failure(&error);
+
+        assert!(
+            message.starts_with("这个照片库是更新版本的 FrameScout 写的"),
+            "{message}"
+        );
+        assert!(message.contains("库没有被改动"), "{message}");
+        assert!(message.contains("library.sqlite"), "{message}");
+    }
+
+    #[test]
+    fn a_copy_that_could_not_be_kept_and_any_other_failure_are_explained_too() {
+        use framescout_core::library::LIBRARY_BACKUP_FAILED;
+        let full = anyhow::anyhow!("database or disk is full").context(format!(
+            "{LIBRARY_BACKUP_FAILED}: copy library.sqlite to library.sqlite.v14-1.bak"
+        ));
+        let message = startup_failure(&full);
+        assert!(
+            message.contains("备份没能写下") && message.contains("磁盘空间"),
+            "{message}"
+        );
+        assert!(message.contains("库没有升级"), "{message}");
+        assert!(message.contains("database or disk is full"), "{message}");
+
+        let other = startup_failure(&anyhow::anyhow!("open library database"));
+        assert!(other.starts_with("FrameScout 没能启动"), "{other}");
+    }
 
     #[test]
     fn a_copy_is_followed_until_one_look_after_it_ends() {

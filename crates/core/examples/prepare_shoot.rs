@@ -130,12 +130,13 @@ fn main() -> anyhow::Result<()> {
     );
 
     // The subject detector, one call at a time as in the app.
-    let jobs = library.subjects_pending(&shoot.id, name)?;
     let loading = Instant::now();
     let finder = Finder::load(&model)?;
     // The CLIP judge, when its files are beside the detector's.
     let clip = framescout_core::analyze::subject::clip_path(&roots)
         .and_then(|folder| framescout_core::analyze::clip::Clip::load(&folder).ok());
+    // With the judge, cars stored without its reading are judged as well.
+    let jobs = library.subjects_pending(&shoot.id, name, clip.is_some())?;
     eprintln!("CLIP judge: {}", if clip.is_some() { "on" } else { "off" });
     println!(
         "model: {name} ({}), loaded in {:.1} s; {} photos to look at",

@@ -27,5 +27,13 @@ serde_json = "1"
 tauri = { version = "2", features = ["protocol-asset"] }
 tauri-plugin-dialog = "2"
 
+[target.'cfg(windows)'.dependencies]
+# The message box that says why the app cannot start (`tell_and_close`):
+# it is shown before the window has its interface. The same `windows`
+# version and features the window itself (tao) already builds.
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
+
 [dev-dependencies]
+# A library a newer build wrote is made by setting its version.
+rusqlite = { version = "0.32", features = ["bundled"] }
 tempfile = "3"

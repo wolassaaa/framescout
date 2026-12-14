@@ -1,5 +1,7 @@
 # Every push and pull request runs the checks of `npm run verify` (project
-# rules, TypeScript, Vitest, cargo test, clippy, rustfmt) and a build. The
+# rules, TypeScript, Vitest, cargo test, clippy, rustfmt) and a build, and
+# clippy and cargo test again with the `detector` feature: the CLIP judge
+# and OWLv2 code the owner runs every day is compiled only with it. The
 # installer is built after the checks pass; a tag
 # such as v2.0.0-beta.1 also attaches it to a draft GitHub release, which is
 # published by hand.
@@ -25,8 +27,11 @@ jobs:
         with:
           node-version: 24
           cache: npm
-      - uses: dtolnay/rust-toolchain@stable
+      # The toolchain the owner's machine builds with: a newer clippy can
+      # fail a commit that passed there.
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: 1.97.0
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
       - run: npm ci
@@ -34,6 +39,11 @@ jobs:
         run: npm run check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo fmt --all -- --check
+      # ONNX Runtime's prebuilt library is downloaded by the `ort` crate.
+      - name: Clippy with the detector
+        run: cargo clippy --workspace --all-targets --features framescout/detector -- -D warnings
+      - name: cargo test with the detector
+        run: cargo test --workspace --features framescout/detector
       - run: npm run build
 
   installer:

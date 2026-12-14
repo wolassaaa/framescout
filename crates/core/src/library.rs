@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::analyze::collect::{collections_at, named, Car, Collection, SPREAD};
 use crate::analyze::scorecard::Category;
-use crate::analyze::subject::RACING_LINE;
+use crate::analyze::subject::{JUDGE_NAME, RACING_LINE};
 use crate::analyze::{self, Frame, Score, Subject, MEASURE_VERSION, MOTORSPORT, SUBJECT_VERSION};
 use crate::bursts::assign_bursts;
 use crate::derive::{self, DerivedKind};
@@ -181,6 +181,22 @@ CREATE TABLE collection_names (
     PRIMARY KEY (shoot_id, photo_id)
 );
 "#,
+    // The judge that looked at the subject (`Subject::judged`), NULL when
+    // none did: it was not on this machine, would not load or failed on the
+    // photo. A car without it waits for the judge. Before this column a
+    // judge that looked always left its embedding (`look`).
+    //
+    // Until then the judge's reading, on captions about racing cars, went
+    // into the score of people too, and a sharp portrait could be ordered
+    // behind its burst. Those people (the judge looked: they have a `look`)
+    // are put a version back, so the detector looks at them again
+    // (`subjects_pending`) and scores them without it; their old result is
+    // shown until then. Cars keep theirs.
+    r#"
+ALTER TABLE subjects ADD COLUMN judge TEXT;
+UPDATE subjects SET judge = 'CLIP' WHERE look IS NOT NULL;
+UPDATE subjects SET version = version - 1 WHERE category = 'people' AND look IS NOT NULL;
+"#,
 ];
 
 /// The longest name a collection can have, in characters.
@@ -255,6 +271,9 @@ pub struct SubjectJob {
     pub orientation: u16,
     /// The version of the file the result will belong to.
     pub derive_key: String,
+    /// Looked at in this version already, by a run without the CLIP judge:
+    /// it waits only for the judge's reading on its car.
+    pub rejudge: bool,
 }
 
 /// A photo made ready to show: its cached images and its score. `preview`
@@ -320,9 +339,15 @@ pub struct Library {
     cache_dir: PathBuf,
     /// Whether a photo on a fixed drive has its cache on that drive.
     beside_photos: bool,
-    /// The cache folder of each drive already looked up, by drive letter.
+    /// The cache folder of each fixed drive already looked up, by drive letter.
     drive_caches: Mutex<HashMap<String, PathBuf>>,
+    /// Which drive a path is on: [`crate::recycle::drive_of`], or a
+    /// stand-in in tests.
+    drive_lookup: DriveLookup,
 }
+
+/// The root of the volume a path is on and what kind of drive it is.
+type DriveLookup = Box<dyn Fn(&Path) -> (PathBuf, crate::recycle::DriveKind) + Send + Sync>;
 
 impl Library {
     pub fn open(data_dir: &Path) -> Result<Self> {
@@ -352,7 +377,7 @@ impl Library {
         connection.pragma_update(None, "journal_mode", "WAL")?;
         connection.pragma_update(None, "foreign_keys", "ON")?;
         connection.busy_timeout(DB_BUSY_TIMEOUT)?;
-        migrate(&mut connection)?;
+        migrate(&mut connection, &data_dir.join("library.sqlite"))?;
         let reader =
             Connection::open(data_dir.join("library.sqlite")).context("open library database")?;
         reader.busy_timeout(DB_BUSY_TIMEOUT)?;
@@ -364,6 +389,7 @@ impl Library {
             cache_dir: cache_dir.to_path_buf(),
             beside_photos,
             drive_caches: Mutex::new(HashMap::new()),
+            drive_lookup: Box::new(crate::recycle::drive_of),
         };
         // Moves a run wrote down and never recorded, because the app died.
         // Failing here must not keep the library shut: it is tried again
@@ -642,25 +668,36 @@ impl Library {
     }
 
     /// The shoot's photos that `model` has not looked at in their current
-    /// version, in the order they are shown.
-    pub fn subjects_pending(&self, shoot_id: &str, model: &str) -> Result<Vec<SubjectJob>> {
+    /// version, in the order they are shown. With `judge` (the CLIP judge
+    /// can be had), also the cars it has not looked at
+    /// ([`SubjectJob::rejudge`]): a judge that would not load, or failed on a
+    /// photo, must not leave a blurred car called sharp for good.
+    pub fn subjects_pending(
+        &self,
+        shoot_id: &str,
+        model: &str,
+        judge: bool,
+    ) -> Result<Vec<SubjectJob>> {
         let db = self.reader();
         let mut statement = db.prepare(
-            "SELECT p.id, p.jpeg_path, p.orientation, p.derive_key
+            "SELECT p.id, p.jpeg_path, p.orientation, p.derive_key, s.photo_id IS NOT NULL
              FROM photos p
              LEFT JOIN subjects s ON s.photo_id = p.id AND s.derive_key = p.derive_key
                 AND s.version = ?2 AND s.model = ?3
-             WHERE p.shoot_id = ?1 AND p.recycled_batch IS NULL AND s.photo_id IS NULL
+             WHERE p.shoot_id = ?1 AND p.recycled_batch IS NULL
+                AND (s.photo_id IS NULL OR (?4 AND s.category = 'car' AND s.judge IS NULL))
              ORDER BY p.captured_at IS NULL, p.captured_at, p.jpeg_path",
         )?;
-        let rows = statement.query_map(params![shoot_id, SUBJECT_VERSION, model], |row| {
-            Ok(SubjectJob {
-                photo_id: row.get(0)?,
-                jpeg: PathBuf::from(row.get::<_, String>(1)?),
-                orientation: row.get(2)?,
-                derive_key: row.get(3)?,
-            })
-        })?;
+        let rows =
+            statement.query_map(params![shoot_id, SUBJECT_VERSION, model, judge], |row| {
+                Ok(SubjectJob {
+                    photo_id: row.get(0)?,
+                    jpeg: PathBuf::from(row.get::<_, String>(1)?),
+                    orientation: row.get(2)?,
+                    derive_key: row.get(3)?,
+                    rejudge: row.get(4)?,
+                })
+            })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -783,15 +820,16 @@ impl Library {
         let area = subject.area.map(|area| area.map(f64::from));
         self.db().execute(
             "INSERT INTO subjects (photo_id, derive_key, version, model, category, score,
-                                   box_x, box_y, box_w, box_h, parts, sharp, edge, look, racing)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+                                   box_x, box_y, box_w, box_h, parts, sharp, edge, look, racing,
+                                   judge)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
              ON CONFLICT(photo_id) DO UPDATE SET derive_key = excluded.derive_key,
                 version = excluded.version, model = excluded.model,
                 category = excluded.category, score = excluded.score,
                 box_x = excluded.box_x, box_y = excluded.box_y,
                 box_w = excluded.box_w, box_h = excluded.box_h, parts = excluded.parts,
                 sharp = excluded.sharp, edge = excluded.edge, look = excluded.look,
-                racing = excluded.racing",
+                racing = excluded.racing, judge = excluded.judge",
             params![
                 job.photo_id,
                 job.derive_key,
@@ -812,6 +850,7 @@ impl Library {
                         .collect::<Vec<u8>>()
                 }),
                 subject.racing.map(f64::from),
+                subject.judged.then_some(JUDGE_NAME),
             ],
         )?;
         Ok(())
@@ -901,7 +940,12 @@ impl Library {
 
     /// The folder that holds the thumbnails and previews of the photo at
     /// `source` (or of the photos in a folder there): see
-    /// [`Library::open_beside_photos`]. Asks Windows once per drive.
+    /// [`Library::open_beside_photos`]. Asks Windows once per fixed drive.
+    ///
+    /// Only a fixed drive's answer is remembered. The photo drive is often
+    /// plugged in after the app has started; an answer given while it was
+    /// away, kept for the rest of the run, put its photos' cache on the
+    /// system drive, which may have no room for it.
     pub fn cache_dir_for(&self, source: &Path) -> PathBuf {
         if !self.beside_photos {
             return self.cache_dir.clone();
@@ -915,22 +959,24 @@ impl Library {
             return self.cache_dir.clone();
         };
         let letter = (letter as char).to_ascii_uppercase().to_string();
-        let mut caches = self
-            .drive_caches
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        caches
-            .entry(letter)
-            .or_insert_with(|| {
-                use crate::recycle::{DriveKind, RecycleBin, SystemBin};
-                let volume = SystemBin.volume(&plain);
-                if volume.kind == DriveKind::Fixed && !volume.root.as_os_str().is_empty() {
-                    volume.root.join(CACHE_DIR)
-                } else {
-                    self.cache_dir.clone()
-                }
-            })
-            .clone()
+        let caches = || {
+            self.drive_caches
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+        };
+        if let Some(known) = caches().get(&letter) {
+            return known.clone();
+        }
+        // Asked without holding the lock: a drive that is not remembered is
+        // asked about again for every photo, from many threads at once.
+        match (self.drive_lookup)(&plain) {
+            (root, crate::recycle::DriveKind::Fixed) if !root.as_os_str().is_empty() => caches()
+                .entry(letter)
+                .or_insert_with(|| root.join(CACHE_DIR))
+                .clone(),
+            // A card, a network drive, or a drive not connected (yet).
+            _ => self.cache_dir.clone(),
+        }
     }
 
     fn derived_path(&self, source: &Path, derive_key: &str, kind: DerivedKind) -> PathBuf {
@@ -1133,7 +1179,8 @@ const PHOTOS_SELECT: &str = "SELECT photos.id, shoot_id, jpeg_path, raw_path, fi
                     focal_length, exposure_time, aperture, iso, width, height, orientation,
                     flag, rating, color, m.peak, m.whole, m.shadow_clip, m.highlight_clip, m.crisp,
                     s.category, s.score, s.box_x, s.box_y, s.box_w, s.box_h, s.parts, m.focus,
-                    m.focus_x, m.focus_y, m.focus_w, m.focus_h, m.focus_edge, s.sharp, s.edge, s.racing
+                    m.focus_x, m.focus_y, m.focus_w, m.focus_h, m.focus_edge, s.sharp, s.edge, s.racing,
+                    s.judge
              FROM photos
              LEFT JOIN measures m ON m.photo_id = photos.id
                 AND m.derive_key = photos.derive_key AND m.version = ?2
@@ -1194,6 +1241,7 @@ fn photo_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<(Photo, String)> 
                 edge: side(38),
                 look: None,
                 racing: side(39).map(|racing| racing as f32),
+                judged: row.get::<_, Option<String>>(40).ok().flatten().is_some(),
             })
         });
     Ok((
@@ -1250,8 +1298,33 @@ fn shoot_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Shoot> {
     })
 }
 
-fn migrate(connection: &mut Connection) -> Result<()> {
+/// How an error opening the library starts when a newer build wrote it and
+/// this one leaves it alone. The app tells the person so before it closes.
+pub const LIBRARY_TOO_NEW: &str = "library-too-new";
+
+/// How an error opening the library starts when the copy kept before a
+/// migration could not be written (most often a full drive). Nothing was
+/// migrated.
+pub const LIBRARY_BACKUP_FAILED: &str = "library-backup-failed";
+
+/// Brings the database at `file` up to this build's tables. Every build and
+/// example opens the same library, so it may have been written by a newer
+/// build: that is refused, since this build does not know what the later
+/// steps changed and writing to it could break them. Before the first step
+/// that is still to run, a copy is kept beside it ([`back_up`]).
+fn migrate(connection: &mut Connection, file: &Path) -> Result<()> {
     let current: usize = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    if current > MIGRATIONS.len() {
+        return Err(anyhow!(
+            "{LIBRARY_TOO_NEW}: {} is at version {current}, this build knows up to {}",
+            file.display(),
+            MIGRATIONS.len()
+        ));
+    }
+    // A new library has nothing in it to keep.
+    if current > 0 && current < MIGRATIONS.len() {
+        back_up(connection, file, current)?;
+    }
     for (index, sql) in MIGRATIONS.iter().enumerate().skip(current) {
         let tx = connection.transaction()?;
         tx.execute_batch(sql)
@@ -1260,6 +1333,39 @@ fn migrate(connection: &mut Connection) -> Result<()> {
         tx.commit()?;
     }
     Ok(())
+}
+
+/// Copies the database at `file` (at `version`) to
+/// `<name>.v<version>-<unix seconds>.bak` beside it and returns the copy's
+/// path. The person's decisions are the one thing in the library that
+/// cannot be worked out again, and a migration that goes wrong must not take
+/// them along. `VACUUM INTO` writes a consistent copy that includes what is
+/// still in the write-ahead log, so no `-wal` or `-shm` file is needed.
+fn back_up(connection: &Connection, file: &Path, version: usize) -> Result<PathBuf> {
+    let folder = file.parent().unwrap_or_else(|| Path::new("."));
+    let name = file
+        .file_name()
+        .map_or_else(|| "library.sqlite".into(), |name| name.to_string_lossy());
+    let stamp = unix_now();
+    // Two opens in the same second never meet: VACUUM INTO will not
+    // write over a file that is there.
+    let copy = (1..)
+        .map(|number| match number {
+            1 => folder.join(format!("{name}.v{version}-{stamp}.bak")),
+            _ => folder.join(format!("{name}.v{version}-{stamp}-{number}.bak")),
+        })
+        .find(|copy| !copy.exists())
+        .context("no free name for the library's copy")?;
+    connection
+        .execute("VACUUM INTO ?1", params![copy.to_string_lossy()])
+        .with_context(|| {
+            format!(
+                "{LIBRARY_BACKUP_FAILED}: copy {} to {} before changing it",
+                file.display(),
+                copy.display()
+            )
+        })?;
+    Ok(copy)
 }
 
 fn canonical_folder(root: &Path) -> Result<PathBuf> {
@@ -1445,6 +1551,35 @@ mod tests {
         // A library opened with one cache keeps every photo's there.
         let single = Library::open_with_cache(data_dir.path(), fallback.path()).unwrap();
         assert_eq!(single.cache_dir_for(&photo), fallback.path());
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn a_photo_drive_plugged_in_after_the_start_gets_its_own_cache() {
+        use crate::recycle::DriveKind;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let data_dir = tempfile::tempdir().unwrap();
+        let fallback = tempfile::tempdir().unwrap();
+        let mut library = Library::open_beside_photos(data_dir.path(), fallback.path()).unwrap();
+        // G: is not there when the app first asks, and is from the second time on.
+        let asked = std::sync::Arc::new(AtomicUsize::new(0));
+        let counter = asked.clone();
+        library.drive_lookup = Box::new(move |_| {
+            let kind = if counter.fetch_add(1, Ordering::SeqCst) == 0 {
+                DriveKind::Unknown
+            } else {
+                DriveKind::Fixed
+            };
+            (PathBuf::from(r"G:\"), kind)
+        });
+        let photo = Path::new(r"G:\f1\3.15\101EOSR5\A.JPG");
+
+        assert_eq!(library.cache_dir_for(photo), fallback.path());
+        let plugged_in = PathBuf::from(r"G:\").join(CACHE_DIR);
+        assert_eq!(library.cache_dir_for(photo), plugged_in);
+        // A fixed drive's answer is kept: Windows is not asked again.
+        assert_eq!(library.cache_dir_for(photo), plugged_in);
+        assert_eq!(asked.load(Ordering::SeqCst), 2);
     }
 
     #[test]
@@ -1832,7 +1967,163 @@ mod tests {
             sharp: Some(0.5),
             edge: Some(3.5),
             racing: None,
+            judged: true,
         }
+    }
+
+    #[test]
+    fn cars_stored_without_the_judge_wait_for_it_once_it_is_there() {
+        let photos_dir = tempfile::tempdir().unwrap();
+        let data_dir = tempfile::tempdir().unwrap();
+        for name in ["a.jpg", "b.jpg", "c.jpg", "d.jpg"] {
+            jpeg(&photos_dir.path().join(name));
+        }
+        let shoot = {
+            // A run without the judge (its files missing, or it would not
+            // load), and one photo where it was there and failed.
+            let library = Library::open(data_dir.path()).unwrap();
+            let shoot = library.import_folder(photos_dir.path()).unwrap();
+            let waiting = library.subjects_pending(&shoot.id, "OWLv2", false).unwrap();
+            let unjudged = Subject {
+                look: None,
+                sharp: None,
+                judged: false,
+                ..a_subject(90)
+            };
+            let person = Subject {
+                category: Category::People,
+                ..unjudged.clone()
+            };
+            library
+                .store_subject(&waiting[0], "OWLv2", &unjudged)
+                .unwrap();
+            library
+                .store_subject(&waiting[1], "OWLv2", &person)
+                .unwrap();
+            library
+                .store_subject(&waiting[2], "OWLv2", &a_subject(88))
+                .unwrap();
+            library
+                .store_subject(&waiting[3], "OWLv2", &unjudged)
+                .unwrap();
+            // Without the judge there is nothing more to do.
+            assert!(library
+                .subjects_pending(&shoot.id, "OWLv2", false)
+                .unwrap()
+                .is_empty());
+            shoot
+        };
+
+        // Opened again with the judge there: the two cars it did not see wait
+        // for it, the person (whose captions are about cars) and the judged
+        // car do not.
+        let library = Library::open(data_dir.path()).unwrap();
+        let waiting = library.subjects_pending(&shoot.id, "OWLv2", true).unwrap();
+        let names: Vec<_> = waiting
+            .iter()
+            .map(|job| {
+                (
+                    job.jpeg.file_name().unwrap().to_string_lossy().into_owned(),
+                    job.rejudge,
+                )
+            })
+            .collect();
+        assert_eq!(
+            names,
+            [("a.jpg".to_string(), true), ("d.jpg".to_string(), true)]
+        );
+        let photos = library.photos(&shoot.id).unwrap();
+        assert!(!photos[0].subject.as_ref().unwrap().judged);
+        assert!(photos[2].subject.as_ref().unwrap().judged);
+
+        // Judged now: nothing waits.
+        for job in &waiting {
+            library.store_subject(job, "OWLv2", &a_subject(70)).unwrap();
+        }
+        assert!(library
+            .subjects_pending(&shoot.id, "OWLv2", true)
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn cars_judged_before_the_judge_was_recorded_are_not_judged_again() {
+        let data_dir = tempfile::tempdir().unwrap();
+        library_at(data_dir.path(), MIGRATIONS.len() - 1);
+        {
+            let connection = Connection::open(data_dir.path().join("library.sqlite")).unwrap();
+            connection
+                .execute_batch(&format!(
+                    "INSERT INTO photos (id, shoot_id, jpeg_path, file_size, modified_at, derive_key)
+                     VALUES ('q', 's', 'G:\\f1\\B.JPG', 1, 0, 'k');
+                     INSERT INTO subjects (photo_id, derive_key, version, model, category, score, parts, look)
+                     VALUES ('p', 'k', {SUBJECT_VERSION}, 'OWLv2', 'car', 80, '[]', x'0000803f'),
+                            ('q', 'k', {SUBJECT_VERSION}, 'OWLv2', 'car', 80, '[]', NULL);"
+                ))
+                .unwrap();
+        }
+
+        let library = Library::open(data_dir.path()).unwrap();
+
+        // `p` has the embedding only the judge leaves; `q` does not.
+        let waiting = library.subjects_pending("s", "OWLv2", true).unwrap();
+        let ids: Vec<&str> = waiting.iter().map(|job| job.photo_id.as_str()).collect();
+        assert_eq!(ids, ["q"]);
+    }
+
+    #[test]
+    fn people_scored_with_the_judge_about_cars_are_looked_at_again() {
+        let data_dir = tempfile::tempdir().unwrap();
+        library_at(data_dir.path(), MIGRATIONS.len() - 1);
+        {
+            // `p` a person the judge looked at, `q` one it did not, `r` a car
+            // it looked at. Keys long enough for the cache's folders.
+            let connection = Connection::open(data_dir.path().join("library.sqlite")).unwrap();
+            connection
+                .execute_batch(&format!(
+                    "UPDATE photos SET derive_key = 'k0p' WHERE id = 'p';
+                     INSERT INTO photos (id, shoot_id, jpeg_path, file_size, modified_at, derive_key)
+                     VALUES ('q', 's', 'G:\\f1\\B.JPG', 1, 0, 'k0q'),
+                            ('r', 's', 'G:\\f1\\C.JPG', 1, 0, 'k0r');
+                     INSERT INTO subjects (photo_id, derive_key, version, model, category, score, parts, look)
+                     VALUES ('p', 'k0p', {SUBJECT_VERSION}, 'OWLv2', 'people', 40, '[]', x'0000803f'),
+                            ('q', 'k0q', {SUBJECT_VERSION}, 'OWLv2', 'people', 40, '[]', NULL),
+                            ('r', 'k0r', {SUBJECT_VERSION}, 'OWLv2', 'car', 80, '[]', x'0000803f');"
+                ))
+                .unwrap();
+        }
+
+        let library = Library::open(data_dir.path()).unwrap();
+
+        // Only `p` waits for the detector, with the judge here or not: its
+        // score is worked out again from the photo.
+        for judge in [false, true] {
+            let waiting = library.subjects_pending("s", "OWLv2", judge).unwrap();
+            let ids: Vec<(&str, bool)> = waiting
+                .iter()
+                .map(|job| (job.photo_id.as_str(), job.rejudge))
+                .collect();
+            assert_eq!(ids, [("p", false)], "judge: {judge}");
+        }
+        // Its old result is shown until then.
+        let photos = library.photos("s").unwrap();
+        let shown: Vec<Option<(Category, u8)>> = photos
+            .iter()
+            .map(|photo| {
+                photo
+                    .subject
+                    .as_ref()
+                    .map(|subject| (subject.category, subject.score))
+            })
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                Some((Category::People, 40)),
+                Some((Category::People, 40)),
+                Some((Category::Car, 80))
+            ]
+        );
     }
 
     #[test]
@@ -1847,7 +2138,7 @@ mod tests {
         let (shoot, first) = {
             let library = Library::open(data_dir.path()).unwrap();
             let shoot = library.import_folder(photos_dir.path()).unwrap();
-            let waiting = library.subjects_pending(&shoot.id, "OWLv2").unwrap();
+            let waiting = library.subjects_pending(&shoot.id, "OWLv2", false).unwrap();
             for (index, job) in waiting.iter().take(14).enumerate() {
                 let mut look = vec![3.0, 0.0, 0.0, 0.0, 0.0, 0.0];
                 look[1 + index / 7] = 1.0;
@@ -1895,7 +2186,7 @@ mod tests {
         jpeg(&photos_dir.path().join("b.jpg"));
         let library = Library::open(data_dir.path()).unwrap();
         let shoot = library.import_folder(photos_dir.path()).unwrap();
-        let waiting = library.subjects_pending(&shoot.id, "OWLv2").unwrap();
+        let waiting = library.subjects_pending(&shoot.id, "OWLv2", false).unwrap();
         let fence = Subject {
             look: Some(vec![0.8, 0.6]),
             ..a_subject(70)
@@ -1920,7 +2211,7 @@ mod tests {
         // Asked once: a second pass finds nothing to do and no photo waits.
         assert_eq!(library.fill_racing(|_| 0.0).unwrap(), (0, 0));
         assert!(library
-            .subjects_pending(&shoot.id, "OWLv2")
+            .subjects_pending(&shoot.id, "OWLv2", false)
             .unwrap()
             .is_empty());
     }
@@ -1935,7 +2226,7 @@ mod tests {
         let shoot = library.import_folder(photos_dir.path()).unwrap();
 
         // Nothing looked at yet: both wait, in the order they are shown.
-        let waiting = library.subjects_pending(&shoot.id, "OWLv2").unwrap();
+        let waiting = library.subjects_pending(&shoot.id, "OWLv2", false).unwrap();
         let names: Vec<_> = waiting
             .iter()
             .map(|job| job.jpeg.file_name().unwrap().to_string_lossy().into_owned())
@@ -1961,13 +2252,13 @@ mod tests {
         let looks = library.car_looks(&shoot.id).unwrap();
         assert_eq!(looks.len(), 1);
         assert_eq!(looks[&photos[0].id], [0.6, 0.8]);
-        let waiting = library.subjects_pending(&shoot.id, "OWLv2").unwrap();
+        let waiting = library.subjects_pending(&shoot.id, "OWLv2", false).unwrap();
         assert_eq!(waiting.len(), 1);
         assert_eq!(waiting[0].photo_id, photos[1].id);
         // Storing again replaces the result instead of adding one.
         library
             .store_subject(
-                &library.subjects_pending(&shoot.id, "YOLOX").unwrap()[0],
+                &library.subjects_pending(&shoot.id, "YOLOX", false).unwrap()[0],
                 "YOLOX",
                 &a_subject(60),
             )
@@ -1975,11 +2266,17 @@ mod tests {
         assert_eq!(library.photos(&shoot.id).unwrap()[0].subject, shown(60));
         // Another model has not looked at it; the first one would look again.
         assert_eq!(
-            library.subjects_pending(&shoot.id, "OWLv2").unwrap().len(),
+            library
+                .subjects_pending(&shoot.id, "OWLv2", false)
+                .unwrap()
+                .len(),
             2
         );
         assert_eq!(
-            library.subjects_pending(&shoot.id, "YOLOX").unwrap().len(),
+            library
+                .subjects_pending(&shoot.id, "YOLOX", false)
+                .unwrap()
+                .len(),
             1
         );
 
@@ -1990,8 +2287,107 @@ mod tests {
         library.import_folder(photos_dir.path()).unwrap();
         assert_eq!(library.photos(&shoot.id).unwrap()[0].subject, None);
         assert_eq!(
-            library.subjects_pending(&shoot.id, "YOLOX").unwrap().len(),
+            library
+                .subjects_pending(&shoot.id, "YOLOX", false)
+                .unwrap()
+                .len(),
             2
         );
+    }
+
+    /// A library as a build that knew the first `steps` migrations left it,
+    /// with one rejected photo in it.
+    fn library_at(data_dir: &Path, steps: usize) {
+        let connection = Connection::open(data_dir.join("library.sqlite")).unwrap();
+        connection
+            .pragma_update(None, "journal_mode", "WAL")
+            .unwrap();
+        for sql in &MIGRATIONS[..steps] {
+            connection.execute_batch(sql).unwrap();
+        }
+        connection
+            .pragma_update(None, "user_version", steps)
+            .unwrap();
+        connection
+            .execute_batch(
+                "INSERT INTO shoots (id, root, name, imported_at) VALUES ('s', 'G:\\f1', 'f1', 0);
+                 INSERT INTO photos (id, shoot_id, jpeg_path, file_size, modified_at, derive_key, flag)
+                 VALUES ('p', 's', 'G:\\f1\\A.JPG', 1, 0, 'k', -1);",
+            )
+            .unwrap();
+    }
+
+    fn backups(data_dir: &Path) -> Vec<PathBuf> {
+        let mut found: Vec<PathBuf> = fs::read_dir(data_dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.extension().is_some_and(|extension| extension == "bak"))
+            .collect();
+        found.sort();
+        found
+    }
+
+    #[test]
+    fn a_library_is_copied_before_it_is_migrated() {
+        let data_dir = tempfile::tempdir().unwrap();
+        let older = MIGRATIONS.len() - 1;
+        library_at(data_dir.path(), older);
+
+        let library = Library::open(data_dir.path()).unwrap();
+        drop(library);
+
+        let copies = backups(data_dir.path());
+        assert_eq!(copies.len(), 1, "{copies:?}");
+        let name = copies[0]
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        assert!(
+            name.starts_with(&format!("library.sqlite.v{older}-")),
+            "{name}"
+        );
+        // The copy is the library as it was, decisions and all.
+        let copy = Connection::open(&copies[0]).unwrap();
+        let version: usize = copy
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        let flag: i8 = copy
+            .query_row("SELECT flag FROM photos WHERE id = 'p'", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!((version, flag), (older, -1));
+        drop(copy);
+
+        // Up to date, or new: nothing to copy.
+        Library::open(data_dir.path()).unwrap();
+        assert_eq!(backups(data_dir.path()).len(), 1);
+        let fresh = tempfile::tempdir().unwrap();
+        Library::open(fresh.path()).unwrap();
+        assert!(backups(fresh.path()).is_empty());
+    }
+
+    #[test]
+    fn a_library_written_by_a_newer_build_is_refused_not_changed() {
+        let data_dir = tempfile::tempdir().unwrap();
+        library_at(data_dir.path(), MIGRATIONS.len());
+        let newer = MIGRATIONS.len() + 1;
+        Connection::open(data_dir.path().join("library.sqlite"))
+            .unwrap()
+            .pragma_update(None, "user_version", newer)
+            .unwrap();
+
+        let refused = Library::open(data_dir.path()).err().expect("refused");
+
+        assert!(
+            refused.to_string().starts_with(LIBRARY_TOO_NEW),
+            "{refused:#}"
+        );
+        let connection = Connection::open(data_dir.path().join("library.sqlite")).unwrap();
+        let version: usize = connection
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, newer);
     }
 }

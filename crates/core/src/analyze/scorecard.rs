@@ -271,7 +271,12 @@ pub fn scorecard(inputs: &Inputs) -> Scorecard {
         frame
     };
     let zoomed = inputs.zoomed.filter(|_| subject);
-    let clip = inputs.clip.filter(|_| subject).map(f64::from);
+    // The judge compares captions about racing cars: on a person its
+    // reading says nothing, so people are scored by the pixel measures.
+    let clip = inputs
+        .clip
+        .filter(|_| category == Category::Car)
+        .map(f64::from);
     let value = |part: Part| -> f64 {
         match (part, zoomed) {
             // CLIP on the close look, against the eye on 1,800 cars of the
@@ -421,6 +426,20 @@ mod tests {
             confident: 0.5,
             preset: &MOTORSPORT,
         })
+    }
+
+    #[test]
+    fn the_judge_about_racing_cars_counts_for_a_car_and_not_for_people() {
+        let portrait = [person([500.0, 200.0, 1000.0, 1000.0])];
+        let without = judged(&portrait, Some(0), frame(800.0, 5000.0), None);
+        let with = judged(&portrait, Some(0), frame(800.0, 5000.0), Some(0.05));
+        assert_eq!(with.category, Category::People);
+        assert_eq!(with, without);
+
+        let found = [car([400.0, 400.0, 1200.0, 700.0])];
+        let blurred = judged(&found, Some(0), frame(800.0, 5000.0), Some(0.05));
+        let unjudged = judged(&found, Some(0), frame(800.0, 5000.0), None);
+        assert!(blurred.score < unjudged.score, "{blurred:?}");
     }
 
     #[test]

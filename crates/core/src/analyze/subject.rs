@@ -53,7 +53,16 @@ pub struct Subject {
     /// subject is kept as a scene and no longer as a car.
     #[serde(default)]
     pub racing: Option<f32>,
+    /// Whether the CLIP judge looked: it was there, and it did not fail on
+    /// this photo. A car stored without it is judged by the pixel measures
+    /// alone, which a fence fools, so it waits for the judge
+    /// (`Library::subjects_pending`). Kept in the library only.
+    #[serde(skip)]
+    pub judged: bool,
 }
+
+/// The name the library keeps for the judge that looked at a subject.
+pub const JUDGE_NAME: &str = "CLIP";
 
 /// Under this chance of being a racing car, what the detector called a car
 /// is kept as a scene: a screen, the fence and kerbs, a parade truck, the
@@ -84,6 +93,7 @@ impl Subject {
             edge: None,
             look: None,
             racing: None,
+            judged: false,
         }
     }
 
@@ -290,6 +300,9 @@ mod finding {
         pub edge: Option<f64>,
         /// CLIP's embedding of the subject's box, with the verdict.
         pub embedding: Option<Vec<f32>>,
+        /// Whether a CLIP judge was given and did not fail on this photo
+        /// (it may have had nothing to judge: no subject, or one too small).
+        pub judged: bool,
         pub detect_time: Duration,
         pub card: Scorecard,
     }
@@ -372,15 +385,20 @@ mod finding {
         let mut verdict = None;
         let mut embedding = None;
         let mut edge = None;
+        let mut judged = clip.is_some();
         let zoomed = subject.and_then(|at| {
             let scale = zoom.width() as f32 / width as f32;
             let part = crop(&zoom, found[at].area.map(|v| v * scale))?;
-            // CLIP looks at the full-size crop, in windows of its own.
-            if let Some((judged, looks)) =
-                clip.and_then(|clip| clip.judge_and_embed(&part).ok().flatten())
-            {
-                verdict = Some(judged);
-                embedding = Some(looks);
+            // CLIP looks at the full-size crop, in windows of its own. A
+            // failure is not the end of the photo: it is kept without the
+            // judge's reading, and `judged` says so, so it is judged again.
+            match clip.map(|clip| clip.judge_and_embed(&part)) {
+                Some(Ok(Some((judgement, looks)))) => {
+                    verdict = Some(judgement);
+                    embedding = Some(looks);
+                }
+                Some(Err(_)) => judged = false,
+                Some(Ok(None)) | None => {}
             }
             // The edge measure is tuned at preview size.
             let preview = DerivedKind::Preview.long_edge() as f32;
@@ -425,6 +443,7 @@ mod finding {
             clip: verdict,
             edge,
             embedding,
+            judged,
             detect_time,
             card,
         })
@@ -454,6 +473,7 @@ mod finding {
             subject.set_racing(clip.racing(embedding));
         }
         subject.look = look.embedding;
+        subject.judged = look.judged;
         Ok(subject)
     }
 }
@@ -576,6 +596,7 @@ mod tests {
             sharp: Some(0.5),
             edge: Some(3.5),
             racing: None,
+            judged: false,
         };
 
         let text = serde_json::to_string(&subject).unwrap();

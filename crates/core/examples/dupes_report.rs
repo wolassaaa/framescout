@@ -4,11 +4,13 @@
 //! Reads both folders and changes nothing. Prints how many files of `<a>`
 //! are in `<b>` with the same bytes, how many are nowhere in `<b>` and how
 //! many sit at the same place with other bytes, and writes the list as TSV
-//! (default: `dupes-report.tsv` in the current folder). Only when the last
-//! two figures are 0 is `<a>` a copy that can go.
+//! (default: `framescout-dupes-report.tsv` in the temporary folder, never the
+//! current one: the list names every private path, and the current folder
+//! may be this public repository). Only when the last two figures are 0 is
+//! `<a>` a copy that can go.
 
 use std::fmt::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use framescout_core::dupes::match_folders;
@@ -18,9 +20,7 @@ fn main() -> anyhow::Result<()> {
     let mut args = std::env::args().skip(1);
     let a = PathBuf::from(args.next().expect(usage));
     let b = PathBuf::from(args.next().expect(usage));
-    let list = args
-        .next()
-        .map_or_else(|| PathBuf::from("dupes-report.tsv"), PathBuf::from);
+    let list = list_path(args.next(), &std::env::temp_dir());
 
     let started = Instant::now();
     let mut shown = Instant::now();
@@ -72,4 +72,27 @@ fn main() -> anyhow::Result<()> {
     println!("list: {}", list.display());
     println!("took {:.0} s", started.elapsed().as_secs_f64());
     Ok(())
+}
+
+/// Where the list goes: the path given, or a file in `temp`.
+fn list_path(given: Option<String>, temp: &Path) -> PathBuf {
+    given.map_or_else(|| temp.join("framescout-dupes-report.tsv"), PathBuf::from)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_list_goes_to_the_temporary_folder_unless_a_path_is_given() {
+        let temp = Path::new(r"C:\Temp");
+        assert_eq!(
+            list_path(None, temp),
+            temp.join("framescout-dupes-report.tsv")
+        );
+        assert_eq!(
+            list_path(Some("mine.tsv".into()), temp),
+            PathBuf::from("mine.tsv")
+        );
+    }
 }

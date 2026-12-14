@@ -210,12 +210,30 @@ pub trait RecycleBin: Send + Sync {
     fn recycle(&self, files: &[PathBuf]) -> Vec<RecycleOutcome>;
     /// One outcome per entry, in order.
     fn restore(&self, entries: &[BinEntry]) -> Vec<RestoreOutcome>;
-    /// Where [`RecycleBin::recycle`] would put `file`, when that can be told
-    /// before the move. A bin that answers has its moves written down before
-    /// they are made, so a run that dies half way leaves nothing off the record.
-    fn place(&self, _file: &Path) -> Option<String> {
+    /// Where [`RecycleBin::recycle`] would put each of `files` if handed
+    /// them in one call, in this order, when that can be told before the
+    /// move; `None` for a file whose place cannot. A bin that answers has
+    /// its moves written down before they are made, so a run that dies half
+    /// way leaves nothing off the record. Two files of one call are never
+    /// told the same place.
+    fn places(&self, files: &[PathBuf]) -> Vec<Option<String>> {
+        vec![None; files.len()]
+    }
+    /// The root of the volume `path` is on, when it can be told more cheaply
+    /// than the whole of [`RecycleBin::volume`] (which also reads the bin's
+    /// settings and contents): a caller asking about thousands of files then
+    /// looks each volume up once. `None` when it cannot be told.
+    fn volume_root(&self, _path: &Path) -> Option<PathBuf> {
         None
     }
+}
+
+/// The root of the volume `path` is on and what kind of drive it is: what
+/// [`RecycleBin::volume`] says without the bin, quick enough to ask for
+/// every file. An empty root and [`DriveKind::Unknown`] when Windows cannot
+/// say, as for a drive that is not connected.
+pub fn drive_of(path: &Path) -> (PathBuf, DriveKind) {
+    system::drive(path)
 }
 
 /// The real Recycle Bin.
@@ -224,6 +242,11 @@ pub struct SystemBin;
 impl RecycleBin for SystemBin {
     fn volume(&self, path: &Path) -> Volume {
         system::volume(path)
+    }
+
+    fn volume_root(&self, path: &Path) -> Option<PathBuf> {
+        let (root, _) = drive_of(path);
+        (!root.as_os_str().is_empty()).then_some(root)
     }
 
     fn recycle(&self, files: &[PathBuf]) -> Vec<RecycleOutcome> {
@@ -265,6 +288,10 @@ mod system {
             bin_capacity: None,
             bin_used: 0,
         }
+    }
+
+    pub fn drive(_path: &Path) -> (PathBuf, DriveKind) {
+        (PathBuf::new(), DriveKind::Unknown)
     }
 
     pub fn recycle(files: &[PathBuf]) -> Vec<RecycleOutcome> {
@@ -317,18 +344,35 @@ mod system {
     const DRIVE_RAMDISK: u32 = 6;
 
     pub fn volume(path: &Path) -> Volume {
+        let (root, kind) = drive(path);
+        if root.as_os_str().is_empty() {
+            return Volume {
+                root,
+                kind,
+                bin_disabled: false,
+                bin_capacity: None,
+                bin_used: 0,
+            };
+        }
+        let root = root.to_string_lossy().into_owned();
+        let (bin_disabled, recorded) = bin_settings(&root);
+        Volume {
+            bin_capacity: recorded.or_else(|| volume_size(&root).map(default_bin_capacity)),
+            bin_used: bin_used(&root),
+            root: PathBuf::from(root),
+            kind,
+            bin_disabled,
+        }
+    }
+
+    /// The volume's root and kind, without its bin: two quick calls.
+    pub fn drive(path: &Path) -> (PathBuf, DriveKind) {
         let mut buffer = [0u16; 1024];
         let plain = plain_path(path);
         // SAFETY: the buffer outlives the call and its length is passed along.
         let found = unsafe { GetVolumePathNameW(&HSTRING::from(plain.as_path()), &mut buffer) };
         if found.is_err() {
-            return Volume {
-                root: PathBuf::new(),
-                kind: DriveKind::Unknown,
-                bin_disabled: false,
-                bin_capacity: None,
-                bin_used: 0,
-            };
+            return (PathBuf::new(), DriveKind::Unknown);
         }
         let root = from_wide(&buffer);
         // SAFETY: `root` is a NUL-terminated string owned by this function.
@@ -340,14 +384,7 @@ mod system {
             DRIVE_RAMDISK => DriveKind::RamDisk,
             _ => DriveKind::Unknown,
         };
-        let (bin_disabled, recorded) = bin_settings(&root);
-        Volume {
-            bin_capacity: recorded.or_else(|| volume_size(&root).map(default_bin_capacity)),
-            bin_used: bin_used(&root),
-            root: PathBuf::from(root),
-            kind,
-            bin_disabled,
-        }
+        (PathBuf::from(root), kind)
     }
 
     /// The Recycle Bin settings Explorer keeps per volume. They are read only

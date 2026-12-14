@@ -39,6 +39,9 @@ tmp/
 test-tmp/
 test-workspace/
 
+# Reports that list private photo paths (dupes_report and the like)
+*.tsv
+
 # Secrets
 .env
 .env.*

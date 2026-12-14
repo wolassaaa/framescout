@@ -844,7 +844,7 @@ impl Library {
             // A bin that can tell where a file will go has the move written
             // down before it is made. If the app dies before the part is on
             // record, `settle_moves` finds out which of them were made.
-            self.note_moving(batch_id, &part, &sizes, bin)?;
+            self.note_moving(batch_id, &part, &files, &sizes, bin)?;
             let outcomes = bin.recycle(&files);
             // (photo, original path, where it is in the bin, size)
             let mut moved: Vec<(&str, PathBuf, String, u64)> = Vec::new();
@@ -953,24 +953,30 @@ impl Library {
     }
 
     /// Writes down, before a part of a run moves, the files of it whose place
-    /// in the bin can be told beforehand ([`RecycleBin::place`]).
+    /// in the bin can be told beforehand ([`RecycleBin::places`]). `files`
+    /// are the part's files in the order they are handed to the bin, and
+    /// asked about together: two of them are never written down at one place,
+    /// which would put the wrong file on record if the app died before the
+    /// part was recorded.
     fn note_moving(
         &self,
         batch_id: &str,
         part: &[&(&Photo, Vec<PathBuf>)],
+        files: &[PathBuf],
         sizes: &[u64],
         bin: &dyn RecycleBin,
     ) -> Result<()> {
-        let mut noted: Vec<(&str, &Path, String, u64)> = Vec::new();
-        let mut at = 0;
-        for (photo, files) in part {
-            for file in files {
-                if let Some(place) = bin.place(file) {
-                    noted.push((photo.id.as_str(), file.as_path(), place, sizes[at]));
-                }
-                at += 1;
-            }
-        }
+        let owners = part
+            .iter()
+            .flat_map(|(photo, files)| files.iter().map(|_| photo.id.as_str()));
+        let noted: Vec<(&str, &Path, String, u64)> = owners
+            .zip(files)
+            .zip(bin.places(files))
+            .zip(sizes)
+            .filter_map(|(((owner, file), place), size)| {
+                Some((owner, file.as_path(), place?, *size))
+            })
+            .collect();
         if noted.is_empty() {
             return Ok(());
         }
@@ -2266,9 +2272,69 @@ mod tests {
             self.inner.restore(entries)
         }
 
-        fn place(&self, file: &Path) -> Option<String> {
-            self.inner.place(file)
+        fn places(&self, files: &[PathBuf]) -> Vec<Option<String>> {
+            self.inner.places(files)
         }
+    }
+
+    #[test]
+    fn two_files_of_one_part_are_never_written_down_at_the_same_place() {
+        let folder = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(folder.path()).unwrap();
+        // The holding folder has an `A.JPG` from an earlier run, so `A.JPG`
+        // is to go to `A (2).JPG`: the name `A (2).JPG` wants for itself.
+        for name in ["A.JPG", "A (2).JPG"] {
+            RgbImage::from_pixel(48, 32, Rgb([40, 90, 200]))
+                .save(root.join(name))
+                .unwrap();
+        }
+        fs::create_dir_all(root.join(crate::holding::HOLDING_DIR)).unwrap();
+        fs::write(
+            root.join(crate::holding::HOLDING_DIR).join("A.JPG"),
+            b"earlier",
+        )
+        .unwrap();
+        let library = Library::open(data.path()).unwrap();
+        let shoot = library.import_folder(&root).unwrap();
+        let rejects: Vec<MarkUpdate> = library
+            .photos(&shoot.id)
+            .unwrap()
+            .into_iter()
+            .map(|photo| MarkUpdate {
+                photo_id: photo.id,
+                flag: -1,
+                rating: 0,
+                color: None,
+            })
+            .collect();
+        assert_eq!(rejects.len(), 2);
+        library.apply_marks(&rejects).unwrap();
+        // The app dies once the part is written down, before anything moves.
+        let bin = DiesAfter {
+            inner: HoldingFolder::on(Volume {
+                root: root.clone(),
+                ..fixed_volume()
+            }),
+            left: 0.into(),
+        };
+
+        let died = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            library.finish(&shoot.id, &TO_HOLDING, &bin)
+        }));
+
+        assert!(died.is_err());
+        let noted: Vec<(String, String)> = library
+            .db()
+            .prepare("SELECT original_path, bin_path FROM finish_files WHERE state = ?1")
+            .unwrap()
+            .query_map(params![MOVING], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(noted.len(), 2, "{noted:?}");
+        assert_ne!(noted[0].1, noted[1].1, "{noted:?}");
+        drop(library);
     }
 
     #[test]

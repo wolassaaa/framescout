@@ -10,3 +10,13 @@ license = "MIT"
 [profile.dev.package."*"]
 # Image decoding is unusably slow without optimisation, even in debug builds.
 opt-level = 3
+
+# `"*"` above matches dependencies only, never the workspace's own crates, so
+# the window `npm run app` opens ran FrameScout's own pixel loops (sharpness,
+# edges, CLIP's preparation, grouping) unoptimised. The daily build is a dev
+# build, so they are optimised here too; debug assertions and symbols stay.
+[profile.dev.package.framescout-core]
+opt-level = 3
+
+[profile.dev.package.framescout]
+opt-level = 3

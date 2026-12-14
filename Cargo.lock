@@ -1095,12 +1095,14 @@ dependencies = [
  "anyhow",
  "framescout-core",
  "rayon",
+ "rusqlite",
  "serde",
  "serde_json",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
  "tempfile",
+ "windows",
 ]
 
 [[package]]
